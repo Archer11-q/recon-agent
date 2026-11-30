@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# 原始数据（~120MB）与本地数据文件不入库
+data/*
+!data/PROVENANCE.md
+
+.idea/
