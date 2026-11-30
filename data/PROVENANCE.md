@@ -1,6 +1,6 @@
 # 支付对账数据来源与分级（v1.0 初稿）
 
-> 状态：初稿。④字段映射见 §3；⑤注入清单待 D25 注入器落地。未填项写明待补齐节点，不留空白。
+> 状态：初稿。④字段映射见 §3；⑤注入清单已定计划值（seed=42），MANIFEST 哈希待 D25 回填。未填项写明待补齐节点，不留空白。
 
 
 ## 1. 总声明
@@ -30,9 +30,9 @@
 | olist_order_reviews_dataset.csv | T1 真实 | 不使用：与对账无关 | — | — | 真实数据，仅存档 |
 | olist_geolocation_dataset.csv | T1 真实 | 不使用：58MB、无主键、与金额无关 | — | — | 真实数据，仅存档 |
 | product_category_name_translation.csv | T1 真实 | 品类名映射（可选） | — | — | 真实数据 |
-| gl_ledger | T2 派生 | 凭证账 | 入账日 = 支付日 + 账期；金额 = 实收 − 手续费 | 不适用 | 待 D14–D15 |
-| batch_meta | T2 派生 | 按日批次号与汇总 | 按日聚合派生 | 不适用 | 待 D15 |
-| refunds | T3 注入 | 退款记录 | — | 待 D25 | Olist 无退款表，全部合成 |
+| gl_ledger | T2 派生 | 凭证账 | 见 §3 | 不适用 | 待 D14–D15 |
+| batch_meta | T2 派生 | 按日批次号与汇总 | 见 §3 | 不适用 | 待 D15 |
+| refunds | T3 注入 | 退款记录 | 见 §3 | injector/generate.py，seed=42（哈希待 D25） | Olist 无退款表，全部合成 |
 
 
 ## 3. 字段映射（三账口径）
@@ -41,7 +41,7 @@
 |---|---|---|---|---|---|---|
 | 订单账 | orders + order_items | orders.order_id（items 侧 order_id + order_item_id） | 应收额 = Σ(price) + Σ(freight)，按 order_id 聚合 | 订单日 = order_purchase_timestamp | order_id | T1 真实 |
 | 支付账 | order_payments | order_id + payment_sequential | 实收额 = Σ(payment_value)，按 order_id 聚合 | 支付日 = orders.order_approved_at，空则回退 order_purchase_timestamp（代理字段） | order_id | 数据 T1 / 时间字段 T2 代理 |
-| 凭证账 gl_ledger | 由支付账派生 | order_id + entry_date | 入账额 = 实收额 × (1 − fee_rate_base)，fee_rate_base 基准取 0 | 入账日 = 支付日 + period_days（基准 T+1，参数进 config） | order_id | T2 派生 |
+| 凭证账 gl_ledger | 由支付账派生 | order_id + entry_date（按 order 级聚合后派生，一单一行凭证） | 入账额 = 实收额 × (1 − fee_rate_base)，fee_rate_base 基准取 0 | 入账日 = 支付日 + period_days（基准 T+1，参数进 config） | order_id | T2 派生 |
 | batch_meta | 由 gl_ledger 按日聚合 | batch_id = GL-YYYYMMDD | 当日笔数、当日入账额合计 | 入账日 | — | T2 派生 |
 | refunds | 注入器生成 | refund_id | refund_amount | refund_date | order_id | T3 注入 |
 
