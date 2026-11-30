@@ -1,6 +1,6 @@
 # 支付对账数据来源与分级（v1.0 初稿）
 
-> 状态：初稿。④字段映射待 D10 三账映射定稿；⑤注入清单待 D25 注入器落地。未填项写明待补齐节点，不留空白。
+> 状态：初稿。④字段映射见 §3；⑤注入清单待 D25 注入器落地。未填项写明待补齐节点，不留空白。
 
 
 ## 1. 总声明
@@ -21,15 +21,35 @@
 
 | 表 | 等级 | 用途 | ④ 字段映射 | ⑤ 注入 | ⑥ 已知失真 |
 |---|---|---|---|---|---|
-| olist_orders_dataset.csv | T1 真实 | 订单账主表 | 待 D10 | 不适用（原始数据） | 真实数据；与 payments 本属同一数据源，当"两方账"用是域映射；部分时间列有空值 |
-| olist_order_items_dataset.csv | T1 真实 | 订单应收额 = Σ(price) + Σ(freight) | 待 D10 | 不适用 | 真实数据；存在无 items 明细的订单 |
-| olist_order_payments_dataset.csv | T1 真实 | 支付账主表，实收额 = Σ(payment_value) | 待 D10 | 不适用 | 真实数据；一笔订单可多行（payment_sequential 复合键） |
-| olist_customers_dataset.csv | T1 真实 | 客户维度（报告只显示 ID hash 前 8 位） | 待 D10 | 不适用 | 真实数据；customer_id 按订单唯一，customer_unique_id 才对应一个人 |
-| olist_sellers_dataset.csv | T1 真实 | 卖家维度（可选） | 待 D10 | 不适用 | 真实数据 |
-| olist_products_dataset.csv | T1 真实 | 品类维度（可选，用于分层统计） | 待 D10 | 不适用 | 真实数据；品类名存在空值 |
+| olist_orders_dataset.csv | T1 真实 | 订单账主表 | 见 §3 | 不适用（原始数据） | 真实数据；与 payments 本属同一数据源，当"两方账"用是域映射；部分时间列有空值 |
+| olist_order_items_dataset.csv | T1 真实 | 订单应收额 = Σ(price) + Σ(freight) | 见 §3 | 不适用 | 真实数据；存在无 items 明细的订单 |
+| olist_order_payments_dataset.csv | T1 真实 | 支付账主表，实收额 = Σ(payment_value) | 见 §3 | 不适用 | 真实数据；一笔订单可多行（payment_sequential 复合键） |
+| olist_customers_dataset.csv | T1 真实 | 客户维度（报告只显示 ID hash 前 8 位） | 见 §3 | 不适用 | 真实数据；customer_id 按订单唯一，customer_unique_id 才对应一个人 |
+| olist_sellers_dataset.csv | T1 真实 | 卖家维度（可选） | 见 §3 | 不适用 | 真实数据 |
+| olist_products_dataset.csv | T1 真实 | 品类维度（可选，用于分层统计） | 见 §3 | 不适用 | 真实数据；品类名存在空值 |
 | olist_order_reviews_dataset.csv | T1 真实 | 不使用：与对账无关 | — | — | 真实数据，仅存档 |
 | olist_geolocation_dataset.csv | T1 真实 | 不使用：58MB、无主键、与金额无关 | — | — | 真实数据，仅存档 |
 | product_category_name_translation.csv | T1 真实 | 品类名映射（可选） | — | — | 真实数据 |
 | gl_ledger | T2 派生 | 凭证账 | 入账日 = 支付日 + 账期；金额 = 实收 − 手续费 | 不适用 | 待 D14–D15 |
 | batch_meta | T2 派生 | 按日批次号与汇总 | 按日聚合派生 | 不适用 | 待 D15 |
 | refunds | T3 注入 | 退款记录 | — | 待 D25 | Olist 无退款表，全部合成 |
+
+
+## 3. 字段映射（三账口径）
+
+| 账 | 源表 | 主键 | 金额字段（Decimal） | 时间字段 | 连接键 | 等级 |
+|---|---|---|---|---|---|---|
+| 订单账 | orders + order_items | orders.order_id（items 侧 order_id + order_item_id） | 应收额 = Σ(price) + Σ(freight)，按 order_id 聚合 | 订单日 = order_purchase_timestamp | order_id | T1 真实 |
+| 支付账 | order_payments | order_id + payment_sequential | 实收额 = Σ(payment_value)，按 order_id 聚合 | 支付日 = orders.order_approved_at，空则回退 order_purchase_timestamp（代理字段） | order_id | 数据 T1 / 时间字段 T2 代理 |
+| 凭证账 gl_ledger | 由支付账派生 | order_id + entry_date | 入账额 = 实收额 × (1 − fee_rate_base)，fee_rate_base 基准取 0 | 入账日 = 支付日 + period_days（基准 T+1，参数进 config） | order_id | T2 派生 |
+| batch_meta | 由 gl_ledger 按日聚合 | batch_id = GL-YYYYMMDD | 当日笔数、当日入账额合计 | 入账日 | — | T2 派生 |
+| refunds | 注入器生成 | refund_id | refund_amount | refund_date | order_id | T3 注入 |
+
+### 3.1 口径细节
+
+1. 金额全程 Decimal：读取时字符串直接转 Decimal，不做 float 中间态；汇总从 Decimal("0.00") 起算。
+2. 支付账"一笔订单多行"是常态：必须 Σ(payment_value) 后才能与订单应收比较；payment_sequential 只做主键组成，不进金额。
+3. 应收额缺失是真实数据自带（部分订单无 items 明细）：聚合结果左连接回 orders，缺失标 gap，不计入残差分子。
+4. 支付日无原生列 —— payments 只有（order_id, payment_sequential, payment_type, payment_installments, payment_value）五列。故支付日取 orders.order_approved_at；该列存在空值160 条（0.16%），空则回退 order_purchase_timestamp，回退条数必须在体检报告里报数。
+5. 手续费只出现在注入侧：基准派生 fee_rate_base = 0。若基准就扣费，凭证侧恒小于实收，全量单都会判成差异、消除率会掉到 0；注入"分期手续费"时取 fee_rate = 2.5%，差值即注入差异。
+6. 时间窗约束（D19 前置）：跨日切单注入是"入账日 − 1 天"，若预匹配时间窗取 ±3 天，这 1 天偏移会被当"对平"吞掉、注入不产生残差。D19 定参数时必须让这类单真的流入残差集，或改由 batch_meta 日汇总暴露。
