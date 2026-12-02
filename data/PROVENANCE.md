@@ -30,8 +30,8 @@
 | olist_order_reviews_dataset.csv | T1 真实 | 不使用：与对账无关 | — | — | 真实数据，仅存档 |
 | olist_geolocation_dataset.csv | T1 真实 | 不使用：58MB、无主键、与金额无关 | — | — | 真实数据，仅存档 |
 | product_category_name_translation.csv | T1 真实 | 品类名映射（可选） | — | — | 真实数据 |
-| gl_ledger | T2 派生 | 凭证账 | 见 §3 | 不适用 | 待 D14–D15 |
-| batch_meta | T2 派生 | 按日批次号与汇总 | 见 §3 | 不适用 | 待 D15 |
+| gl_ledger | T2 派生 | 凭证账 | 见 §3 | 不适用 | 全量派生：入账日 = 支付日 + 1 天（period_days），金额 = 实收（fee_rate = 0）；分布完全由派生规则决定，不代表任何真实财务系统 |
+| batch_meta | T2 派生 | 按日批次号与汇总 | 见 §3 | 不适用 | 按入账日聚合派生：批次号 GL-YYYYMMDD，金额为当日入账合计；"批次"是构造概念，不是真实批次 |
 | refunds | T3 注入 | 退款记录 | 见 §3 | injector/generate.py，seed=42（哈希待 D25） | Olist 无退款表，全部合成 |
 
 
@@ -53,3 +53,24 @@
 4. 支付日无原生列 —— payments 只有（order_id, payment_sequential, payment_type, payment_installments, payment_value）五列。故支付日取 orders.order_approved_at；该列存在空值160 条（0.16%），空则回退 order_purchase_timestamp，回退条数必须在体检报告里报数。
 5. 手续费只出现在注入侧：基准派生 fee_rate_base = 0。若基准就扣费，凭证侧恒小于实收，全量单都会判成差异、消除率会掉到 0；注入"分期手续费"时取 fee_rate = 2.5%，差值即注入差异。
 6. 时间窗约束（D19 前置）：跨日切单注入是"入账日 − 1 天"，若预匹配时间窗取 ±3 天，这 1 天偏移会被当"对平"吞掉、注入不产生残差。D19 定参数时必须让这类单真的流入残差集，或改由 batch_meta 日汇总暴露。
+
+### 3.2 派生参数与产物（已落地）
+
+| 参数 | 值 | 说明 |
+|---|---|---|
+| period_days | 1 | 入账日 = 支付日 + 1 天，`--period-days` 可覆盖 |
+| fee_rate_base | 0 | 凭证金额 = 实收 × (1 − fee_rate)；注入"分期手续费"时才取 2.5% |
+| batch_id | GL-YYYYMMDD | 由入账日生成 |
+
+产物（`python -m pipeline.build`）：`data/orders.parquet`、`data/payments.parquet`、`data/gl_ledger.parquet`、`data/batch_meta.parquet`。金额一律 int64 分，`has_items` / `has_payment` 标 gap。
+
+## 4. 六项自检
+
+| 项 | 落点 | 状态 |
+|---|---|---|
+| ① 来源 URL + 获取日期 | §1 | 已填 |
+| ② 许可证 | §1 | 已填（CC BY-NC-SA 4.0） |
+| ③ 行数 / 字段清单 | §1 → `docs/data_profile.md` | 已填（生成命令可复现） |
+| ④ 字段映射 | §3 + §3.1 + §3.2 | 已填 |
+| ⑤ 注入脚本路径 + seed + manifest 哈希 | §2 `refunds` 行 | 路径与 seed 已定，哈希待 D25 |
+| ⑥ 已知失真 | §1 三句话 + §2 逐表 | 已填 |
