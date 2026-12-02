@@ -2,17 +2,20 @@
 
 用法：
     puthon -m pipeline.build
-    python -m pipeline.build --raw data/raw --out data
+    python -m pipeline.build --raw data/raw --out data --period-days 1 --fee-rate 0
 
 口径见data/PROVENANCE.md §3：
-    订单账应收额 = Σ(price) + Σ(freight)，按 order_id 聚合；无 items 的订单标 gap
+    订单账 应收额 = Σ(price) + Σ(freight)，按 order_id 聚合；无 items 的订单标 gap
+    支付账 实收额 = Σ(payment_value)，按 order_id 聚合
     支付日 = order_approved_at，缺失回退order_purchase_timestamp
+    凭证账 入账日 = 支付日 + period_days；入账额 = 实收 × (1 - fee_rate)，基准费率 0
+    批次表 按入账日聚合，批次号 GL-YYYYMMDD
 金额全程以【分】为单位的 int64 存储，不出现浮点。
 """
 from __future__ import annotations
 
 import argparse
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import pandas
@@ -24,6 +27,9 @@ OUT_DIR = Path("data")
 ORDERS_CSV = "olist_orders_dataset.csv"
 ITEMS_CSV = "olist_order_items_dataset.csv"
 PAYMENTS_CSV = "olist_order_payments_dataset.csv"
+
+PERIOD_DAYS = 1
+FEE_RATE_BASE = Decimal("0")
 
 
 def to_cents(series: pd.Series) -> pd.Series:
@@ -121,25 +127,66 @@ def build_received(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
     return df[["order_id", "pay_date", "n_payments", "has_payment", "received_cents"]]
 
 
+def build_gl_ledger(
+        received: pd.DataFrame, *,
+        period_days: int = PERIOD_DAYS,
+        fee_rate: Decimal = FEE_RATE_BASE,
+) -> pd.DataFrame:
+    """凭证账：有支付的订单，一单一凭证。"""
+    df = received[received["has_payment"]].copy()  # 拷贝True副本
+
+    df["entry_date"] = df["pay_date"] + pd.Timedelta(days=period_days)
+    df["fee_cents"] = [
+        int((Decimal(int(c)) * fee_rate).quantize(Decimal("1"),
+                                                  rounding=ROUND_HALF_UP))
+        for c in df["received_cents"]
+    ]
+    df["amount_cents"] = (df["received_cents"].astype("int64") - df["fee_cents"]).astype("Int64")
+    df["batch_id"] = df["entry_date"].dt.strftime("GL-%Y%m%d")
+
+    return df[["order_id", "entry_date", "batch_id", "amount_cents", "fee_cents"]]
+
+
+def build_batch_meta(gl: pd.DataFrame) -> pd.DataFrame:
+    """批次表：按入账日聚合。"""
+    meta = gl.groupby("batch_id", as_index=False).agg(
+        entry_date=("entry_date", "min"),
+        n_entries=("order_id", "count"),
+        total_amount_cents=("amount_cents", "sum"),
+    )
+    return meta[["batch_id", "entry_date", "n_entries", "total_amount_cents"]]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建订单账与支付账，落parquet")
     parser.add_argument("--raw", type=Path, default=RAW_DIR)
     parser.add_argument("--out", type=Path, default=OUT_DIR)
+    parser.add_argument("--period-days", type=int, default=PERIOD_DAYS, help="入账日 = 支付日 + N天")
+    parser.add_argument("--fee-rate", type=str, default=str(FEE_RATE_BASE), help="基准手续费率，如 0 或 0.025")
     args = parser.parse_args()
 
     if not args.raw.is_dir():
         print(f"[build] 数据目录不存在：{args.raw}")
         return 1
 
-    # 依次加载订单、构建应收表、构建实收表
+    fee_rate = Decimal(args.fee_rate)
+    if not Decimal("0") <= fee_rate < Decimal("1"):
+        print(f"[build] fee-rate 必须在 [0, 1) 内，收到 {fee_rate}")
+        return 1
+
+    # 加载订单 → 构建订单应收账 → 构建支付实收账 → 生成凭证账 → 生成批次汇总
     orders = load_orders(args.raw)
     receivable = build_receivable(args.raw, orders)
     received = build_received(args.raw, orders)
+    gl = build_gl_ledger(received, period_days=args.period_days, fee_rate=fee_rate)
+    meta = build_batch_meta(gl)
 
     # 创建输出目录，父目录不存在自动创建，目录已存在不报错
     args.out.mkdir(parents=True, exist_ok=True)
     receivable.to_parquet(args.out / "orders.parquet", index=False)
     received.to_parquet(args.out / "payments.parquet", index=False)
+    gl.to_parquet(args.out / "gl_ledger.parquet", index=False)
+    meta.to_parquet(args.out / "batch_meta.parquet", index=False)
 
     print(f"订单账 {args.out / 'orders.parquet'}：{len(receivable)} 行")
     print(f"  应收额合计 : {yuan(receivable['receivable_cents'].sum())}")
@@ -151,6 +198,16 @@ def main() -> int:
     print(f"  无支付订单 : {int((~received['has_payment']).sum())} 笔（标 gap）")
     print(f"  多笔支付订单 : {int((received['n_payments'] > 1).sum())} 笔")
     print(f"  支付日回退 : {int(orders['approved_fallback'].sum())} 笔")
+
+    print(f"凭证账 {args.out / 'gl_ledger.parquet'}：{len(gl)} 行（period_days={args.period_days}, fee_rate={fee_rate}）")
+    print(f"  入账额合计 : {yuan(gl['amount_cents'].sum())}")
+    print(f"  手续费合计 : {yuan(gl['fee_cents'].sum())}")
+    print(f"  入账日范围 : {gl['entry_date'].min():%Y-%m-%d} ~ {gl['entry_date'].max():%Y-%m-%d}")
+    print(f"  入账日缺失 : {int(gl['entry_date'].isna().sum())} 笔")
+
+    print(f"批次表 {args.out / 'batch_meta.parquet'}：{len(meta)} 个批次")
+    print(f"  单批最大笔数 : {int(meta['n_entries'].max())}")
+    print(f"  批次合计校验 : {yuan(meta['total_amount_cents'].sum())}（应等于凭证账入账额合计）")
 
     return 0
 
