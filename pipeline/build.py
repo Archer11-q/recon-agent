@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
@@ -157,6 +158,38 @@ def build_batch_meta(gl: pd.DataFrame) -> pd.DataFrame:
     return meta[["batch_id", "entry_date", "n_entries", "total_amount_cents"]]
 
 
+def build_stats(
+        receivable: pd.DataFrame, received: pd.DataFrame,
+        gl: pd.DataFrame, meta: pd.DataFrame, *,
+        out: Path, period_days: int, fee_rate: Decimal,
+) -> dict:
+    """构建统计：各账行数 / 金额合计 / 时间范围 / gap笔数。"""
+
+    def entry(df: pd.DataFrame, file_name: str, amount_col: str,
+              date_col: str, gap_col: str | None = None) -> dict:
+        return {
+            "file": str(out / file_name),
+            "rows": int(len(df)),
+            "amount_cents": int(df[amount_col].sum()),
+            "amount_yuan": yuan(df[amount_col].sum()),
+            "date_min": f"{df[date_col].min():%Y-%m-%d}",
+            "date_max": f"{df[date_col].max():%Y-%m-%d}",
+            "gap_rows": int((~df[gap_col]).sum()) if gap_col else 0,
+        }
+
+    return {
+        "params": {"period_days": period_days, "fee_rate": str(fee_rate)},
+        "ledger": {
+            "orders": entry(receivable, "orders.parquet", "receivable_cents",
+                            "order_date", "has_items"),
+            "payments": entry(received, "payments.parquet", "received_cents",
+                              "pay_date", "has_payment"),
+            "gl_ledger": entry(gl, "gl_ledger.parquet", "amount_cents", "entry_date"),
+            "batch_meta": entry(meta, "batch_meta.parquet", "total_amount_cents", "entry_date"),
+        },
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建订单账与支付账，落parquet")
     parser.add_argument("--raw", type=Path, default=RAW_DIR)
@@ -188,6 +221,12 @@ def main() -> int:
     gl.to_parquet(args.out / "gl_ledger.parquet", index=False)
     meta.to_parquet(args.out / "batch_meta.parquet", index=False)
 
+    # 构建统计：行数 / 金额统计 / 时间范围 / gap笔数
+    stats = build_stats(receivable, received, gl, meta,
+                        out=args.out, period_days=args.period_days, fee_rate=fee_rate)
+    (args.out / "build_stats.json").write_text(
+        json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     print(f"订单账 {args.out / 'orders.parquet'}：{len(receivable)} 行")
     print(f"  应收额合计 : {yuan(receivable['receivable_cents'].sum())}")
     print(f"  无 items 订单 : {int((~receivable['has_items']).sum())} 笔（标 gap）")
@@ -208,6 +247,8 @@ def main() -> int:
     print(f"批次表 {args.out / 'batch_meta.parquet'}：{len(meta)} 个批次")
     print(f"  单批最大笔数 : {int(meta['n_entries'].max())}")
     print(f"  批次合计校验 : {yuan(meta['total_amount_cents'].sum())}（应等于凭证账入账额合计）")
+
+    print(f"构建统计 {args.out / 'build_stats.json'}")
 
     return 0
 
