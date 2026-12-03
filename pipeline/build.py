@@ -33,6 +33,36 @@ PERIOD_DAYS = 1
 FEE_RATE_BASE = Decimal("0")
 
 
+class DataQualityError(ValueError):
+    """数据质量问题：文件缺失 / 空文件 / 缺必需列。"""
+
+
+def read_table(path: Path, column: list[str]) -> pd.DataFrame:
+    """读 CSV 并校验必需列，异常统一成可读的 DataQualityError。
+
+    - 文件不存在        → DataQualityError
+    - 空文件（无表头）   → DataQualityError
+    - 缺必需列          → DataQualityError，消息里点名缺哪几列
+    - 只有表头没有数据行 → 返回空 DataFrame（合法，交给上层标 gap）
+    """
+    # 文件不存在
+    if not path.exists():
+        raise DataQualityError(f"数据文件不存在：{path}")
+
+    # 只拿表头，拿不到就是空文件
+    try:
+        header = pd.read_csv(path, nrows=0).columns.tolist()
+    except pd.errors.EmptyDataError as e:
+        raise DataQualityError(f"数据文件为空（无表头）：{path}") from e
+
+    # 判断 csv 是否缺少必需列
+    missing = [c for c in column if c not in header]
+    if missing:
+        raise DataQualityError(f"{path.name} 缺少必需列：{missing}")
+
+    return pd.read_csv(path, dtype="str", usecols=column)
+
+
 def to_cents(series: pd.Series) -> pd.Series:
     """把"99.33"这种字符精确转成 9933 分，绕开 float"""
     return series.map(lambda v: int(Decimal(v) * 100)).astype("int64")
@@ -44,10 +74,9 @@ def yuan(cents: int) -> str:
 
 def load_orders(raw: Path) -> pandas.DataFrame:
     """读订单表，解析时间列。"""
-    orders = pd.read_csv(
+    orders = read_table(
         raw / ORDERS_CSV,
-        dtype="str",
-        usecols=[
+        [
             "order_id",
             "customer_id",
             "order_status",
@@ -68,10 +97,9 @@ def load_orders(raw: Path) -> pandas.DataFrame:
 
 def build_receivable(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
     """订单账：orders 左连接 items 聚合。"""
-    items = pd.read_csv(
+    items = read_table(
         raw / ITEMS_CSV,
-        dtype="str",
-        usecols=["order_id", "order_item_id", "price", "freight_value"],
+        ["order_id", "order_item_id", "price", "freight_value"],
     )
     # item表商品单价和运费：元转分
     items["price_cents"] = to_cents(items["price"])
@@ -106,10 +134,9 @@ def build_receivable(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
 
 def build_received(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
     """支付账：payment 聚合后按 order_id 挂回订单（没有支付的也保留，标 gap）。"""
-    pay = pd.read_csv(
+    pay = read_table(
         raw / PAYMENTS_CSV,
-        dtype="str",
-        usecols=["order_id", "payment_sequential", "payment_value"],
+        ["order_id", "payment_sequential", "payment_value"],
     )
     # 支付金额：元转分
     pay["value_cents"] = to_cents(pay["payment_value"])
