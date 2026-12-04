@@ -49,7 +49,8 @@
   - `无支付 gap_no_payment` 1
   - `金额不等 amount_mismatch` 303
   - `延迟超窗 time_out_of_window` 735
-  - `账期不符 ledger_*` 0（凭证两条规则 D21 才接入）
+  - 凭证两条规则（`ledger_amount_mismatch`、`ledger_offset_mismatch`）本次均为 **0**
+  基准派生下入账额恒等于实收、账期恒为 T+1，规则接入不改变指标。它们的价值在注入后体现——注入“分期手续费”让 R3 触发，注入“跨日切单”让 R5 触发，届时这两个计数会非零。
 - 复现方式：`python -m pipeline.prematch`；改 `configs/prematch.yaml` 后重跑即可对比同一口径。
 
 ## 6. 实现清单
