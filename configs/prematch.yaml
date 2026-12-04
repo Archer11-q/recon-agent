@@ -1,0 +1,35 @@
+# 预匹配参数
+# 口径依据：data/PROVENANCE.md §3 + docs/prematch_rules.md
+
+version: 1
+
+# 单号必需精确相等：三账都按 order_id对齐，不做模糊匹配
+id_match: exact
+
+amount:
+  # 订单账应收 vs 支付账实收：跨两张源表，允许 ±1 分吸收分位舍入
+  order_vs_payment_tolerance_cents: 1
+  # 凭证账 vs 支付账：凭证账是派生的，fee_rate=0 事恒等，必需 0 容差
+  ledger_vs_payment_tolerance_cents: 0
+
+time:
+  # 订单日 -> 支付日：付款延迟属于外部噪声，给 ±3 天窗口
+  order_to_pay_days: 3
+  # 支付日 -> 入账日：账期是派生规则，必须精确等于 1 天，0 容差
+  # 来源： pipeline.build 的 --period-days = 1
+  ledger_offset_days: 1
+
+preconditions:
+  # 无 items 明细不判对平
+  require_items: true
+  # 无支付不判对平（无支付即无凭证）
+  require_payment: true
+
+outputs:
+  residual: data/residual.parquet # 残差单
+  stats: data/prematch_stats.json # 统计
+
+# 假对平人工抽查条数；告警阈值 = 消除量 × 1%
+false_match_sample: 20
+
+
