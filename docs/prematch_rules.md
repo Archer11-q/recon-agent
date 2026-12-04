@@ -41,10 +41,16 @@
 | order_to_pay_days | 3 | 实测：±0 天消除率 81.38%（不达标）、±1 天 93.55%、±3 天 97.90%、±7 天 98.59% |
 | ledger_offset_days | 1 | 与 build 的 period_days 一致；给窗口会吞掉“跨日切单”注入 |
 
-## 5. 实测预期（以 prematch_stats.json 为准）
+## 5. 实测结果（来源： prematch_stats.json）
 
 - 判平 97627 / 99441，残差 1814（1.82%），**消除率 98.18%**
-- 残差构成：无明细 775 + 无支付 1 + 金额不等 303 + 延迟超窗 735 + 账期不符 0
+- 残差构成：
+  - `无明细 gap_no_items` 775
+  - `无支付 gap_no_payment` 1
+  - `金额不等 amount_mismatch` 303
+  - `延迟超窗 time_out_of_window` 735
+  - `账期不符 ledger_*` 0（凭证两条规则 D21 才接入）
+- 复现方式：`python -m pipeline.prematch`；改 `configs/prematch.yaml` 后重跑即可对比同一口径。
 
 ## 6. 实现清单
 
