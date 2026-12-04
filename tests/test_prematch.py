@@ -1,0 +1,77 @@
+"""预匹配归因顺序测试"""
+
+from __future__ import annotations
+
+import pandas as pd
+
+from pipeline.prematch import (
+    REASON_AMOUNT,
+    REASON_NO_ITEMS,
+    REASON_TIME,
+    classify,
+)
+
+CFG = {
+    "amount": {
+        "order_vs_payment_tolerance_cents": 1,
+        "ledger_vs_payment_tolerance_cents": 0,
+    },
+    "time": {"order_to_pay_days": 3, "ledger_offset_days": 1},
+    "preconditions": {"require_items": True, "require_payment": True},
+}
+
+
+def make_order(
+        order_id: str,
+        *,
+        has_items: bool = True,
+        has_payment: bool = True,
+        receivable: int = 10000,
+        received: int = 10000,
+        delay_days: int = 0,
+) -> dict:
+    """造一行「三账对齐后」的数据：金额用分，时间用天数差。"""
+    pay_date = pd.Timestamp("2018-03-02 10:00:00") + pd.Timedelta(days=delay_days)
+    return {
+        "order_id": order_id,
+        "has_items": has_items,
+        "has_payment": has_payment,
+        "receivable_cents": pd.NA if not has_items else receivable,
+        "received_cents": pd.NA if not has_payment else received,
+        "order_date": pd.Timestamp("2018-03-01 10:00:00"),
+        "pay_date": None if not has_payment else pay_date,
+    }
+
+
+def reason_of(rows: list[dict]) -> list[str | None]:
+    out = classify(pd.DataFrame(rows), CFG)
+    return [None if pd.isna(r) else str(r) for r in out["reason"]]
+
+
+def test_all_match() -> None:
+    """三账齐、金额相等、付款当日 → 对平（reason 为空）。"""
+    assert reason_of([make_order("o1")]) == [None]
+
+
+def test_first_failure_wins() -> None:
+    """无明细 + 金额也不等：必须归因到 gap_no_items（前置先于金额）。"""
+    rows = [make_order("o2", has_items=False, receivable=pd.NA, received=5000)]
+    assert reason_of(rows) == [REASON_NO_ITEMS]
+
+
+def test_amount_before_time() -> None:
+    """金额不等 + 付款延迟 10 天：必须归因到 amount（金额先于时间）。"""
+    rows = [make_order("o3", receivable=10000, received=9000, delay_days=10)]
+    assert reason_of(rows) == [REASON_AMOUNT]
+
+
+def test_time_only() -> None:
+    """金额相等但付款延迟超窗 → time_out_of_window。"""
+    rows = [make_order("o4", delay_days=10)]
+    assert reason_of(rows) == [REASON_TIME]
+
+
+def test_tolerance_boundary() -> None:
+    """差 1 分在对平容差内，差 2 分超出：容差值本身要被测到。"""
+    assert reason_of([make_order("o5", receivable=10000, received=10001)]) == [None]
+    assert reason_of([make_order("o6", receivable=10000, received=10002)]) == [REASON_AMOUNT]
