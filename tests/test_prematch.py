@@ -6,6 +6,8 @@ import pandas as pd
 
 from pipeline.prematch import (
     REASON_AMOUNT,
+    REASON_LEDGER_AMOUNT,
+    REASON_LEDGER_OFFSET,
     REASON_NO_ITEMS,
     REASON_TIME,
     classify,
@@ -18,6 +20,7 @@ CFG = {
     },
     "time": {"order_to_pay_days": 3, "ledger_offset_days": 1},
     "preconditions": {"require_items": True, "require_payment": True},
+    "checks": {"ledger": True},
 }
 
 
@@ -29,9 +32,13 @@ def make_order(
         receivable: int = 10000,
         received: int = 10000,
         delay_days: int = 0,
+        entry_days: int = 1,
+        ledger_adjust: int = 0,  # 模拟差异偏移量
 ) -> dict:
     """造一行「三账对齐后」的数据：金额用分，时间用天数差。"""
     pay_date = pd.Timestamp("2018-03-02 10:00:00") + pd.Timedelta(days=delay_days)
+    entry_date = None if not has_payment else pay_date + pd.Timedelta(days=entry_days)  # 入账日 = 支付日 + entry_days 天
+
     return {
         "order_id": order_id,
         "has_items": has_items,
@@ -40,6 +47,8 @@ def make_order(
         "received_cents": pd.NA if not has_payment else received,
         "order_date": pd.Timestamp("2018-03-01 10:00:00"),
         "pay_date": None if not has_payment else pay_date,
+        "entry_date": entry_date,
+        "amount_cents": pd.NA if not has_payment else received + ledger_adjust,  # 凭证账 = 实收 + 偏移量
     }
 
 
@@ -75,3 +84,29 @@ def test_tolerance_boundary() -> None:
     """差 1 分在对平容差内，差 2 分超出：容差值本身要被测到。"""
     assert reason_of([make_order("o5", receivable=10000, received=10001)]) == [None]
     assert reason_of([make_order("o6", receivable=10000, received=10002)]) == [REASON_AMOUNT]
+
+
+def test_ledger_amount_broken() -> None:
+    """凭证金额比实收少 2.50 元（模拟扣手续费）→ ledger_amount_mismatch。"""
+    rows = [make_order("o7", ledger_adjust=-250)]
+    assert reason_of(rows) == [REASON_LEDGER_AMOUNT]
+
+
+def test_ledger_offset_broken() -> None:
+    """入账日 = 支付日（模拟跨日切单注入）→ ledger_offset_mismatch。"""
+    rows = [make_order("o8", entry_days=0)]
+    assert reason_of(rows) == [REASON_LEDGER_OFFSET]
+
+
+def test_ledger_row_missing() -> None:
+    """有支付但凭证行缺失（entry_date 为 NaT）→ 不许当成对平，归因账期不符。"""
+    row = make_order("o9")
+    row["entry_date"] = pd.NaT
+    row["amount_cents"] = pd.NA
+    assert reason_of([row]) == [REASON_LEDGER_OFFSET]
+
+
+def test_ledger_amount_before_offset() -> None:
+    """凭证金额与账期同时异常：按 R3 先于 R5，归因 ledger_amount_mismatch。"""
+    rows = [make_order("o10", ledger_adjust=-250, entry_days=0)]
+    assert reason_of(rows) == [REASON_LEDGER_AMOUNT]

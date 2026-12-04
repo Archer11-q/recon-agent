@@ -32,4 +32,8 @@ outputs:
 # 假对平人工抽查条数；告警阈值 = 消除量 × 1%
 false_match_sample: 20
 
+check:
+  # 接入凭证账两条规则（R3 凭证金额、R5 账期偏移）
+  ledger: true
+
 

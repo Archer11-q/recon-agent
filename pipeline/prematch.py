@@ -31,7 +31,18 @@ DATA_DIR = Path("data")
 REASON_NO_ITEMS = "gap_no_items"  # 订单无 items 明细
 REASON_NO_PAYMENT = "gap_no_payment"  # 订单无支付记录
 REASON_AMOUNT = "amount_mismatch"  # 应收 ≠ 实收
+REASON_LEDGER_AMOUNT = "ledger_amount_mismatch"  # 应收 ≠ 实收
 REASON_TIME = "time_out_of_window"  # 付款延迟超窗口
+REASON_LEDGER_OFFSET = "ledger_offset_mismatch"  # 入账日 ≠ 支付日 + N
+
+REASON_CODES = (
+    REASON_NO_ITEMS,
+    REASON_NO_PAYMENT,
+    REASON_AMOUNT,
+    REASON_LEDGER_AMOUNT,
+    REASON_TIME,
+    REASON_LEDGER_OFFSET,
+)
 
 
 def load_config(path: Path) -> dict:
@@ -94,7 +105,7 @@ def merge_ledgers(
     return m
 
 
-def classify(m: pd.DataFrame, cfg: dict, *, check_ledger: bool = False) -> pd.DataFrame:
+def classify(m: pd.DataFrame, cfg: dict, *, check_ledger: bool | None = None) -> pd.DataFrame:
     """给每笔单打 reason：None 表示对平，否则是第一个不通过的规则。
 
     纯函数：只读入 DataFrame 和参数字典，不碰文件，方便单测。
@@ -103,6 +114,8 @@ def classify(m: pd.DataFrame, cfg: dict, *, check_ledger: bool = False) -> pd.Da
     tol_ledger = int(cfg["amount"]["ledger_vs_payment_tolerance_cents"])
     window_days = int(cfg["time"]["order_to_pay_days"])
     offset_days = int(cfg["time"]["ledger_offset_days"])
+    if check_ledger is None:
+        check_ledger = bool(cfg.get("checks", {}).get("ledger", True))
 
     reason = pd.Series(pd.NA, index=m.index, dtype="string")
 
@@ -120,16 +133,19 @@ def classify(m: pd.DataFrame, cfg: dict, *, check_ledger: bool = False) -> pd.Da
     amount_gap = (m["receivable_cents"] - m["received_cents"]).abs()
     mark(amount_gap.gt(tol_amount), REASON_AMOUNT)
 
+    # R3 凭证金额：入账额 vs 实收；基准费率 0 时恒等，注入"分期手续费"后才会触发
+    if check_ledger:
+        ledger_gap = (m["amount_cents"] - m["received_cents"]).abs()
+        mark(ledger_gap.gt(tol_ledger), REASON_LEDGER_AMOUNT)
+
     # R4 时间：订单日 -> 支付日，允许付款延迟
     pay_delay = (m["pay_date"] - m["order_date"]).dt.days
     mark(pay_delay.abs().gt(window_days), REASON_TIME)
 
-    # R3 / R5 凭证规则：D21 接入，今天不生效
+    # R5 账期偏移：入账日 - 支付日 必须精确等于 offset；缺凭证行（NaT）同样算不符
     if check_ledger:
-        ledger_gap = (m["amount_cents"] - m["received_cents"]).abs()
-        mark(ledger_gap.gt(tol_ledger), "ledger_mismatch")
         entry_offset = (m["entry_date"] - m["pay_date"]).dt.days
-        mark(entry_offset.ne(offset_days), "ledger_offset_mismatch")
+        mark(entry_offset.isna() | entry_offset.ne(offset_days), REASON_LEDGER_OFFSET)  # 没有支付日 | 不等于
 
     out = m.copy()
     out["reason"] = reason
@@ -141,7 +157,9 @@ def build_stats(labeled: pd.DataFrame, cfg: dict) -> dict:
     total = len(labeled)  # 总表的总行数
     residual = labeled[labeled["reason"].notna()]  # 残差表
     matched = labeled[labeled["reason"].isna()]  # 对平表
-    by_reason = residual["reason"].value_counts().sort_index().to_dict()  # 错误码：笔数
+
+    # 六个归因码全部列出（没出现的记 0），保证 JSON 结构稳定，报告好引用
+    by_reason = {code: int((residual["reason"] == code).sum()) for code in REASON_CODES}
 
     # 假对平抽查：固定 seed，每次抽到同一批，人工核对可复现（人工暂未实现）
     sample_n = int(cfg.get("false_match_sample", 0))
@@ -198,8 +216,8 @@ def main() -> int:
 
     print(f"总数 {stats['total']}｜对平 {stats['matched']}｜残差 {stats['residual']}")
     print(f"消除率 {stats['elimination_rate']:.2%}")
-    for code, n in stats["by_reason"].items():
-        print(f"  {code:<24} {n}")
+    for code in REASON_CODES:
+        print(f"  {code:<24} {stats['by_reason'][code]}")
     print(f"已写出 {out_dir}/matched.parquet、residual.parquet、prematch_stats.json")
     return 0
 
