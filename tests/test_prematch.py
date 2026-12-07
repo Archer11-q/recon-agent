@@ -6,6 +6,7 @@ import pandas as pd
 
 from pipeline.prematch import (
     REASON_AMOUNT,
+    REASON_STATUS_VOID,
     REASON_LEDGER_AMOUNT,
     REASON_LEDGER_OFFSET,
     REASON_NO_ITEMS,
@@ -19,7 +20,11 @@ CFG = {
         "ledger_vs_payment_tolerance_cents": 0,
     },
     "time": {"order_to_pay_days": 3, "ledger_offset_days": 1},
-    "preconditions": {"require_items": True, "require_payment": True},
+    "preconditions": {
+        "require_items": True,
+        "require_payment": True,
+        "exclude_status": ["canceled", "unavailable"],
+    },
     "checks": {"ledger": True},
 }
 
@@ -110,3 +115,19 @@ def test_ledger_amount_before_offset() -> None:
     """凭证金额与账期同时异常：按 R3 先于 R5，归因 ledger_amount_mismatch。"""
     rows = [make_order("o10", ledger_adjust=-250, entry_days=0)]
     assert reason_of(rows) == [REASON_LEDGER_AMOUNT]
+
+
+def test_status_void_goes_residual() -> None:
+    """作废单即使金额一致也不判对平（P3），归因 status_void。"""
+    row = make_order("o11")
+    row["order_status"] = "canceled"
+    assert reason_of([row]) == [REASON_STATUS_VOID]
+
+
+def test_status_void_rule_can_be_disabled() -> None:
+    """清空 exclude_status 后作废单按金额/时间判 —— 说明 P3 是参数，不是硬编码。"""
+    row = make_order("o12")
+    row["order_status"] = "canceled"
+    cfg = {**CFG, "preconditions": {**CFG["preconditions"], "exclude_status": []}}
+    out = classify(pd.DataFrame([row]), cfg)
+    assert pd.isna(out["reason"].iloc[0])

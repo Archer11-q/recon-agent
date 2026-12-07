@@ -30,6 +30,7 @@ DATA_DIR = Path("data")
 # 残差归因码，必须与 docs/prematch_rules.md §3 的枚举一致
 REASON_NO_ITEMS = "gap_no_items"  # 订单无 items 明细
 REASON_NO_PAYMENT = "gap_no_payment"  # 订单无支付记录
+REASON_STATUS_VOID = "status_void"  # 订单已作废/不可用，但仍保留支付（D23 发现）
 REASON_AMOUNT = "amount_mismatch"  # 应收 ≠ 实收
 REASON_LEDGER_AMOUNT = "ledger_amount_mismatch"  # 应收 ≠ 实收
 REASON_TIME = "time_out_of_window"  # 付款延迟超窗口
@@ -38,6 +39,7 @@ REASON_LEDGER_OFFSET = "ledger_offset_mismatch"  # 入账日 ≠ 支付日 + N
 REASON_CODES = (
     REASON_NO_ITEMS,
     REASON_NO_PAYMENT,
+    REASON_STATUS_VOID,
     REASON_AMOUNT,
     REASON_LEDGER_AMOUNT,
     REASON_TIME,
@@ -129,6 +131,12 @@ def classify(m: pd.DataFrame, cfg: dict, *, check_ledger: bool | None = None) ->
     if cfg["preconditions"]["require_payment"]:
         mark(~m["has_payment"], REASON_NO_PAYMENT)
 
+    # P3 作废单：订单已取消/不可用但仍有收款，属「订单作废」差异（设计文档 §4.2 假设 6）
+    # 这类单被消掉会让 D25 注入的作废单同样消失，所以前置就拦在残差集里（D23 假对平抽查发现）
+    excluded_status = set(cfg["preconditions"].get("exclude_status", []))
+    if excluded_status and "order_status" in m.columns:
+        mark(m["order_status"].isin(excluded_status), REASON_STATUS_VOID)
+
     # R2 金额：应收 vs 实收，容差按分算，整数相减不会引入浮点误差
     amount_gap = (m["receivable_cents"] - m["received_cents"]).abs()
     mark(amount_gap.gt(tol_amount), REASON_AMOUNT)
@@ -175,6 +183,7 @@ def build_stats(labeled: pd.DataFrame, cfg: dict) -> dict:
             "ledger_vs_payment_tolerance_cents": cfg["amount"]["ledger_vs_payment_tolerance_cents"],
             "order_to_pay_days": cfg["time"]["order_to_pay_days"],
             "ledger_offset_days": cfg["time"]["ledger_offset_days"],
+            "exclude_status": list(cfg["preconditions"].get("exclude_status", [])),
         },
         "total": total,
         "matched": len(matched),

@@ -24,6 +24,10 @@ preconditions:
   require_items: true
   # 无支付不判对平（无支付即无凭证）
   require_payment: true
+  # P3：订单已作废/不可用的单不判对平，直接进残差（D23 假对平抽查发现）
+  exclude_status:
+    - canceled
+    - unavailable
 
 outputs:
   residual: data/residual.parquet # 残差单
