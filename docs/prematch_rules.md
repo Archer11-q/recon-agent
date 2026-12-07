@@ -8,12 +8,13 @@
 
 ## 2. 判定顺序（冻结，不许改顺序）
 
-一笔单必须依次通过 P1 → P2 → R1 → R2 → R3，**第一个不通过的项即归因**，之后的规则不再检查。
+一笔单必须依次通过 P1 → P2 → P3 → R1 → R2 → R3 → R4 → R5，**第一个不通过的项即归因**，之后的规则不再检查。
 
 | 序号 | 规则 | 判定字段 | 判定条件（不满足则进残差） |
 |---|---|---|---|
 | P1 | 前置·明细 | `orders.has_items` | 必须为 True |
 | P2 | 前置·支付 | `payments.has_payment` | 必须为 True |
+| P3 | 前置·状态 | `orders.order_status` | 不得属于 `preconditions.exclude_status`（canceled / unavailable） |
 | R1 | 单号精确 | `order_id` | 三账都存在（P1/P2 已隐含，此处仅做显式断言） |
 | R2 | 金额 | `receivable_cents` vs `received_cents` | `|应收 − 实收| ≤ order_vs_payment_tolerance_cents` |
 | R3 | 金额·凭证 | `gl.amount_cents` vs `received_cents` | `|入账 − 实收| ≤ ledger_vs_payment_tolerance_cents`（0） |
@@ -22,13 +23,15 @@
 
 ## 3. 残差归因枚举
 
-`residual.parquet` 的 `reason` 字段只允许取这 5 个值：
+`residual.parquet` 的 `reason` 字段只允许取这 7 个值：
 
 | reason | 含义 | 交给 Agent 时的提示 |
 |---|---|---|
 | `gap_no_items` | 订单无 items 明细 | 缺应收额证据，需查是否取消/作废 |
 | `gap_no_payment` | 订单无支付记录 | 缺实收证据 |
+| `status_void` | 订单已作废/不可用，但仍保留支付 | 查是否已退款、是否有冲正凭证（D23 发现，P3 接入） |
 | `amount_mismatch` | 应收 ≠ 实收（超容差） | 查运费/优惠券/手续费/重复扣款 |
+| `ledger_amount_mismatch` | 入账额 ≠ 实收（超容差） | 查手续费/分期扣费/部分退款 |
 | `time_out_of_window` | 付款延迟超窗口 | 查是否跨日切单 |
 | `ledger_offset_mismatch` | 入账日 ≠ 支付日 + N | 查凭证账期/切日边界 |
 
@@ -41,16 +44,17 @@
 | order_to_pay_days | 3 | 实测：±0 天消除率 81.38%（不达标）、±1 天 93.55%、±3 天 97.90%、±7 天 98.59% |
 | ledger_offset_days | 1 | 与 build 的 period_days 一致；给窗口会吞掉“跨日切单”注入 |
 
-## 5. 实测结果（来源： prematch_stats.json）
+## 5. 实测结果（来源：`prematch_stats.json`）
 
-- 判平 97627 / 99441，残差 1814（1.82%），**消除率 98.18%**
+- 判平 97166 / 99441，残差 2275（2.29%），**消除率 97.71%**
 - 残差构成：
-  - `无明细 gap_no_items` 775
-  - `无支付 gap_no_payment` 1
-  - `金额不等 amount_mismatch` 303
-  - `延迟超窗 time_out_of_window` 735
-  - 凭证两条规则（`ledger_amount_mismatch`、`ledger_offset_mismatch`）本次均为 **0**
-  基准派生下入账额恒等于实收、账期恒为 T+1，规则接入不改变指标。它们的价值在注入后体现——注入“分期手续费”让 R3 触发，注入“跨日切单”让 R5 触发，届时这两个计数会非零。
+  - `gap_no_items` 775
+  - `gap_no_payment` 1
+  - `status_void` 467（P3 接入后从「已对平」转出）
+  - `amount_mismatch` 301
+  - `time_out_of_window` 731
+  - 凭证两条规则 `ledger_amount_mismatch`、`ledger_offset_mismatch` 均为 **0**：基准派生下入账额恒等于实收、账期恒为 T+1；它们的价值在注入后体现（分期手续费触发 R3、跨日切单触发 R5）。
+- 口径变化：P3 接入前为 97627 / 1814 / **98.18%**；接入后作废单转入残差，消除率降 0.47pp，仍高于 85% 判据与 90% 目标。
 - 复现方式：`python -m pipeline.prematch`；改 `configs/prematch.yaml` 后重跑即可对比同一口径。
 
 ## 6. 实现清单
