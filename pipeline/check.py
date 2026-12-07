@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import argparse
-from argparse import ArgumentParser
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -21,6 +21,10 @@ RAW_DIR = Path("data/raw")
 OUT_PATH = Path("docs/build_check.md")
 
 PAYMENTS_CSV = "olist_order_payments_dataset.csv"
+
+# 设计文档判据：消除率 ≥ 85%，§1 残差集规模 ≤ 10%
+MIN_ELIMINATION_RATE = 0.85
+MAX_RESIDUAL_RATIO = 0.10
 
 
 def yuan(cents: int) -> str:
@@ -69,6 +73,32 @@ def check_consistency(t: dict[str, pd.DataFrame]) -> list[tuple[str, str, str, b
          int(meta["n_entries"].sum()) == len(gl)),
         ("应收合计 / 实收合计 量级一致（0.95~1.05）", "0.95~1.05", f"{ratio:.4f}",
          0.95 <= ratio <= 1.05),
+    ]
+
+
+def check_prematch(data_dir: Path) -> list[tuple[str, str, str, bool]]:
+    """预匹配结果自检：闭合性 + 消除率判据 + 残差规模。"""
+    path = data_dir / "prematch_stats.json"
+    if not path.exists():
+        return [("预匹配统计存在", "是", "否（先跑 python -m pipeline.prematch）", False)]
+
+    stats = json.loads(path.read_text(encoding="utf-8"))
+    total = int(stats["total"])
+    matched = int(stats["matched"])
+    residual = int(stats["residual"])
+    by_reason = stats["by_reason"]
+    rate = matched / total if total else 0.0
+    residual_ratio = residual / total if total else 1.0
+
+    return [
+        ("对平 + 残差 = 总数", str(total), f"{matched} + {residual} = {matched + residual}",
+         matched + residual == total),
+        ("归因计数之和 = 残差数", str(residual), str(sum(by_reason.values())),
+         sum(by_reason.values()) == residual),
+        ("消除率 ≥ 85%（设计文档 W2）", f"≥{MIN_ELIMINATION_RATE:.0%}", f"{rate:.2%}",
+         rate >= MIN_ELIMINATION_RATE),
+        ("残差规模 ≤ 10%（设计文档 §1）", f"≤{MAX_RESIDUAL_RATIO:.0%}", f"{residual_ratio:.2%}",
+         residual_ratio <= MAX_RESIDUAL_RATIO),
     ]
 
 
@@ -126,7 +156,9 @@ def classify(t: dict[str, pd.DataFrame], installments: pd.DataFrame) -> list[dic
     ]
 
 
-def render(t: dict[str, pd.DataFrame], checks: list, classes: list[dict]) -> str:
+def render(t: dict[str, pd.DataFrame], checks: list, classes: list[dict],
+           pre_checks: list[tuple[str, str, str, bool]]) -> str:
+    """把五节内容拼成 markdown。注意：拼装和 return 必须在 for 循环外，否则只输出一张账。"""
     rows = []
     for name, key, amount_col, date_col in [
         ("订单账", "orders", "receivable_cents", "order_date"),
@@ -140,37 +172,44 @@ def render(t: dict[str, pd.DataFrame], checks: list, classes: list[dict]) -> str
             f"{df[date_col].min():%Y-%m-%d} ~ {df[date_col].max():%Y-%m-%d} |"
         )
 
-        lines = [
-            "# 三账自检（自动生成，勿手改）",
-            "",
-            "- 生成命令：`python -m pipeline.check`",
-            "- 输入：`data/orders.parquet`、`data/payments.parquet`、`data/gl_ledger.parquet`、`data/batch_meta.parquet`",
-            "",
-            "## 1. 构建统计",
-            "",
-            "| 账 | 行数 | 金额合计（元） | 时间范围 |",
-            "|---|---|---|---|",
-            *rows,
-            "",
-            "## 2. 一致性检查",
-            "",
-            "| 检查项 | 期望 | 实际 | 结论 |",
-            "|---|---|---|---|",
-            *[f"| {name} | {want} | {got} | {'通过' if ok else '不通过'} |" for name, want, got, ok in checks],
-            "",
-            "## 3. 天然假阳性分类",
-            "",
-            "| 分类 | 现象 | 订单数 | 金额（元） | 判定 |",
-            "|---|---|---|---|---|",
-            *[f"| {c['分类']} | {c['现象']} | {c['订单数']} | {c['金额']} | {c['判定']} |" for c in classes],
-            "",
-            "## 4. 结论",
-            "",
-            f"一致性检查 {sum(1 for *_, ok in checks if ok)}/{len(checks)} 通过；",
-            "四类「看着像差异」的样本全部有归因，不进入残差判定，供 D19 预匹配规则与 W9 报告引用。",
-            "",
-        ]
-        return "\n".join(lines)
+    lines = [
+        "# 三账自检（自动生成，勿手改）",
+        "",
+        "- 生成命令：`python -m pipeline.check`",
+        "- 输入：`data/orders.parquet`、`data/payments.parquet`、`data/gl_ledger.parquet`、`data/batch_meta.parquet`、`data/prematch_stats.json`",
+        "",
+        "## 1. 构建统计",
+        "",
+        "| 账 | 行数 | 金额合计（元） | 时间范围 |",
+        "|---|---|---|---|",
+        *rows,
+        "",
+        "## 2. 一致性检查",
+        "",
+        "| 检查项 | 期望 | 实际 | 结论 |",
+        "|---|---|---|---|",
+        *[f"| {name} | {want} | {got} | {'通过' if ok else '不通过'} |" for name, want, got, ok in checks],
+        "",
+        "## 3. 天然假阳性分类",
+        "",
+        "| 分类 | 现象 | 订单数 | 金额（元） | 判定 |",
+        "|---|---|---|---|---|",
+        *[f"| {c['分类']} | {c['现象']} | {c['订单数']} | {c['金额']} | {c['判定']} |" for c in classes],
+        "",
+        "## 4. 预匹配自检",
+        "",
+        "| 检查项 | 期望 | 实际 | 结论 |",
+        "|---|---|---|---|",
+        *[f"| {name} | {want} | {got} | {'通过' if ok else '不通过'} |" for name, want, got, ok in pre_checks],
+        "",
+        "## 5. 结论",
+        "",
+        f"三账一致性 {sum(1 for *_, ok in checks if ok)}/{len(checks)} 通过；"
+        f"预匹配 {sum(1 for *_, ok in pre_checks if ok)}/{len(pre_checks)} 通过。",
+        "四类「看着像差异」的样本全部有归因，不进入残差判定，供预匹配规则与 W9 报告引用。",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def main() -> int:
@@ -184,14 +223,15 @@ def main() -> int:
     installments = load_max_installments(args.raw)
     checks = check_consistency(tables)
     classes = classify(tables, installments)
+    pre_checks = check_prematch(args.data)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(render(tables, checks, classes), encoding="utf-8")
+    args.out.write_text(render(tables, checks, classes, pre_checks), encoding="utf-8")
 
-    for name, want, got, ok in checks:
+    for name, want, got, ok in checks + pre_checks:
         print(f"[{'通过' if ok else '不通过'}] {name}：期望 {want} / 实际 {got}")
     print(f"\n已写出 {args.out}")
-    return 0 if all(ok for *_, ok in checks) else 1
+    return 0 if all(ok for *_, ok in checks + pre_checks) else 1
 
 
 if __name__ == "__main__":
