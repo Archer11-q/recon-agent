@@ -41,7 +41,7 @@
 |---|---|---|
 | order_vs_payment_tolerance_cents | 1 | 跨表分位舍入；实测仅 273 笔差 1 分 |
 | ledger_vs_payment_tolerance_cents | 0 | 凭证派生，恒等 |
-| order_to_pay_days | 3 | 实测：±0 天消除率 81.38%（不达标）、±1 天 93.55%、±3 天 97.90%、±7 天 98.59% |
+| order_to_pay_days | 3 | 网格实验见 `docs/prematch_grid.md`：0 天 80.99%、1 天 93.10%、2 天 95.96%、3 天 97.71%、5 天 98.35%、7 天 98.40%；放宽到 5 天只 +0.64pp 且新增 637 笔长尾延迟单 |
 | ledger_offset_days | 1 | 与 build 的 period_days 一致；给窗口会吞掉“跨日切单”注入 |
 
 ## 5. 实测结果（来源：`prematch_stats.json`）
