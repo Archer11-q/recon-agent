@@ -1,0 +1,26 @@
+# 注入生成器配置
+
+version: 1
+seed: 42
+
+# 注入时间：写死而不是 now()，否则同一 seed 的 manifest 哈希会变（W2 判据要求可复现）
+injected_at: "2026-12-22T00:00:00"
+
+base_dir: data            # 基线三账（pipeline.build 产出）
+out_dir: data/injected    # 被注入过的三账快照 + 清单
+
+classes:
+  # 跨日切单：凭证入账日 −1 天，账期不再等于 T+1
+  cross_day:
+    enabled: true # 打开注入开关
+    count: 100            # 主线每类 80–120 条（设计文档 §5.5）
+    params:
+      offset_days: -1
+
+  # 组合支付：一笔收款拆成 2 笔不同支付方式，凭证只入账第一笔
+  combo_payment:
+    enabled: true
+    count: 100
+    params:
+      parts: 2  # 一笔钱拆成两笔
+      payment_types: [ credit_card, voucher ] # 信用卡和代金券
