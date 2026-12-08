@@ -24,3 +24,33 @@ classes:
     params:
       parts: 2  # 一笔钱拆成两笔
       payment_types: [ credit_card, voucher ] # 信用卡和代金券
+
+  # 分期手续费：凭证按 2.5% 扣费入账，金额小于实收
+  installment_fee:
+    enabled: true
+    count: 100
+    params:
+      fee_rate: 0.025
+      installments: 3 # 分 3 期
+
+  # 退款未回写：渠道已退款、凭证未冲正
+  refund_not_posted:
+    enabled: true
+    count: 100
+    params:
+      refund_ratio: 0.3 # 仅退款实收的 30%
+      postpone_days: 5  # 退款日相对支付日延后 5 天
+
+  # 重复扣款：复制一条同额支付，实收翻倍
+  duplicate_charge:
+    enabled: true
+    count: 100
+    params:
+      times: 1  # 复制 1 条同额支付
+
+  # 订单作废：状态改 canceled，支付与凭证保留
+  order_void:
+    enabled: true
+    count: 100
+    params:
+      status: canceled
