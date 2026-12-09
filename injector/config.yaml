@@ -54,3 +54,41 @@ classes:
     count: 100
     params:
       status: canceled
+
+# holdout 与主线分开放在两个段里：Agent 的 system prompt 时，只允许读 classes 段，禁止读 holdout 段 —— 这是「不出现在 prompt 里」的落地方式
+# holdout：Agent 的 system prompt 里不出现这三类，用于测开放世界检出率
+# 每类 30–50 条（样本量小，只报检出率，不报分层准确率）
+holdout:
+  # 金额精度截断：凭证金额按元截断，丢掉角分（差额 1–99 分，必然超过 1 分容差）
+  precision_truncation:
+    enabled: true
+    count: 40
+    params: { }
+
+  # 币种换算差：换算舍入产生的几十分差额，方向交替（有的少记、有的多记）
+  fx_rounding:
+    enabled: true
+    count: 40
+    params:
+      rate_error: 0.0005   # 换算误差率
+      min_gap_cents: 2     # 至少差 2 分，否则会被 1 分容差吞掉
+
+  # 部分退款：退了 30%，但凭证只冲了 10%（少冲），比"完全没冲"更难发现
+  partial_refund:
+    enabled: true
+    count: 40
+    params:
+      refund_ratio: 0.3
+      reversal_ratio: 0.1
+      postpone_days: 5
+
+# 复合注入：同一个单上叠加 2 类 / 3 类差异（设计文档 §4.6 多因收敛的测试数据）
+compound:
+  double:
+    count: 60
+    params:
+      components: 2
+  triple:
+    count: 30
+    params:
+      components: 3

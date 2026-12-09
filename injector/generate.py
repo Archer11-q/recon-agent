@@ -44,6 +44,12 @@ TYPE_REFUND_NOT_POSTED = "refund_not_posted"
 TYPE_DUPLICATE_CHARGE = "duplicate_charge"
 TYPE_ORDER_VOID = "order_void"
 
+# holdout 3 类（Agent 的 prompt 里不出现）+ 复合
+TYPE_PRECISION_TRUNCATION = "precision_truncation"
+TYPE_FX_ROUNDING = "fx_rounding"
+TYPE_PARTIAL_REFUND = "partial_refund"
+TYPE_COMPOUND = "compound"
+
 
 def load_config(path: Path) -> dict:
     if not path.exists():
@@ -95,13 +101,13 @@ def rebuild_batch_meta(gl: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def _manifest_row(kind: str, order_id: str, params: dict, evidence: list[str],
-                  prematch_reason: str) -> dict:
+                  prematch_reason: str, **extra) -> dict:
     """统一构造一条清单记录，避免六个函数各写一份字段。
 
     为什么要这个辅助：六个注入器如果各自手写 dict，字段名一旦不一致，
     manifest 就会半新半旧，后面按字段统计会静默漏数据。
     """
-    return {
+    row = {
         "type": kind,
         "order_id": order_id,
         "params": params,
@@ -109,6 +115,8 @@ def _manifest_row(kind: str, order_id: str, params: dict, evidence: list[str],
         "expected_prematch_reason": prematch_reason,  # 残差归因
         "expected_evidence": evidence,
     }
+    row.update(extra)
+    return row
 
 
 def inject_cross_day(
@@ -313,6 +321,163 @@ INJECTORS = {
 }
 
 
+def inject_precision_truncation(tables, order_ids, params) -> list[dict]:
+    """金额精度截断：凭证金额按「元」向下截断，丢掉角分。
+
+    效果：差额 = 角分部分（1–99 分），超过 1 分容差 → 预匹配 R3 触发。
+    这类差异在 Agent 的 prompt 里不出现，用来测它会不会硬套已知 6 类。
+    """
+    gl = tables["gl_ledger"]
+
+    rows = []
+    for oid in order_ids:
+        row = gl.loc[gl["order_id"] == oid]
+        if row.empty:
+            continue
+        received = int(tables["payments"].loc[
+                           tables["payments"]["order_id"] == oid, "received_cents"].iloc[0])
+        truncated = received // 100 * 100  # 丢掉角分，向零截断
+        gap = received - truncated
+
+        if gap < 2:  # 差额不到 2 分会被容差吞掉，跳过这条
+            continue
+
+        gl.loc[gl["order_id"] == oid, "amount_cents"] = pd.array([truncated], dtype="Int64")
+        rows.append(_manifest_row(
+            TYPE_PRECISION_TRUNCATION, oid,
+            {"gap_cents": gap},
+            ["gl_ledger.amount_cents", "order_payments.payment_value"],
+            "ledger_amount_mismatch",
+            is_holdout=True,
+        ))
+
+    tables["gl_ledger"], tables["batch_meta"] = rebuild_batch_meta(gl)
+    return rows
+
+
+def inject_fx_rounding(tables, order_ids, params) -> list[dict]:
+    """币种换算差：凭证金额按换算误差率偏移几十分，方向交替（多记/少记都有）。
+
+    效果：R3 触发。这类差异注定是「小额、无固定方向」，考的是 Agent 会不会把它当噪声忽略。
+    """
+    gl = tables["gl_ledger"]
+    rate = Decimal(str(params.get("rate_error", 0.0005)))
+    min_gap = int(params.get("min_gap_cents", 2))
+
+    rows = []
+    for i, oid in enumerate(order_ids):
+        row = gl.loc[gl["order_id"] == oid]
+        if row.empty:
+            continue
+        received = int(tables["payments"].loc[
+                           tables["payments"]["order_id"] == oid, "received_cents"].iloc[0])
+        gap = max(min_gap, int((Decimal(received) * rate).quantize(Decimal("1"),
+                                                                   rounding=ROUND_HALF_UP)))
+        signed = gap if i % 2 == 0 else -gap  # 一半少记、一半多记
+        adjusted = received - signed
+
+        gl.loc[gl["order_id"] == oid, "amount_cents"] = pd.array([adjusted], dtype="Int64")
+        rows.append(_manifest_row(
+            TYPE_FX_ROUNDING, oid,
+            {"gap_cents": signed, "rate_error": str(rate)},
+            ["gl_ledger.amount_cents", "order_payments.payment_value"],
+            "ledger_amount_mismatch",
+            is_holdout=True,
+        ))
+
+    tables["gl_ledger"], tables["batch_meta"] = rebuild_batch_meta(gl)
+    return rows
+
+
+def inject_partial_refund(tables, order_ids, params) -> list[dict]:
+    """部分退款：退 30%，但凭证只冲 10%（少冲 20%）。
+
+    比主线「退款未回写」（一分没冲）更难：凭证金额确实变了，光看金额看不出来，
+    必须把 refunds 的退款额和凭证的冲正额对起来。
+    """
+    pay, gl, refunds = tables["payments"], tables["gl_ledger"], tables["refunds"]
+    refund_ratio = Decimal(str(params.get("refund_ratio", 0.3)))
+    reversal_ratio = Decimal(str(params.get("reversal_ratio", 0.1)))
+
+    rows, new_refunds = [], []
+    for i, oid in enumerate(order_ids, start=1):
+        row = pay.loc[pay["order_id"] == oid]
+        if row.empty:
+            continue
+        received = int(row["received_cents"].iloc[0])
+        refund = int((Decimal(received) * refund_ratio).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        reversal = int((Decimal(received) * reversal_ratio).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        refund_date = row["pay_date"].iloc[0] + pd.Timedelta(days=int(params.get("postpone_days", 5)))
+
+        # 渠道退 30%，凭证只冲 10%：剩下 20% 就是「少冲」的差额
+        pay.loc[pay["order_id"] == oid, "received_cents"] = pd.array([received - refund], dtype="Int64")
+        gl.loc[gl["order_id"] == oid, "amount_cents"] = pd.array([received - reversal], dtype="Int64")
+        new_refunds.append({
+            "refund_id": f"H-{len(refunds) + i:04d}",
+            "order_id": oid,
+            "refund_amount_cents": refund,
+            "refund_date": refund_date,
+        })
+        rows.append(_manifest_row(
+            TYPE_PARTIAL_REFUND, oid,
+            {"refund_cents": refund, "reversal_cents": reversal},
+            ["refunds.refund_amount_cents", "gl_ledger.amount_cents"],
+            "amount_mismatch",
+            is_holdout=True,
+        ))
+
+    tables["refunds"] = pd.concat([refunds, pd.DataFrame(new_refunds)], ignore_index=True)
+    tables["payments"] = pay
+    tables["gl_ledger"], tables["batch_meta"] = rebuild_batch_meta(gl)
+    return rows
+
+
+HOLDOUT_INJECTORS = {
+    TYPE_PRECISION_TRUNCATION: inject_precision_truncation,
+    TYPE_FX_ROUNDING: inject_fx_rounding,
+    TYPE_PARTIAL_REFUND: inject_partial_refund,
+}
+
+# 预匹配的判定顺序：越靠前越先命中，复合注入的期望归因按这个顺序取第一个
+PREMATCH_ORDER = [
+    "status_void",
+    "amount_mismatch",
+    "ledger_amount_mismatch",
+    "ledger_offset_mismatch",
+]
+
+
+def inject_compound(tables, order_ids, parts: int, class_params: dict, rng) -> list[dict]:
+    """复合注入：同一单上叠加 parts 类差异。
+
+    做法：从主线 6 类里随机抽 parts 个，依次以「单笔列表」调用已有注入器 ——
+    注入器本来就是按 order_id 列表工作的，叠加不用改它们。
+
+    期望归因：按预匹配判定顺序取第一个命中的桶（P3 先于金额、金额先于账期）。
+    各分量的桶同时写进 expected_reasons，留给 D34 做多因 set F1 评估。
+    """
+    rows = []
+    for oid in order_ids:
+        chosen = rng.sample(list(INJECTORS), k=parts)  # 不重复地抽 parts 类
+        reasons = []
+        for kind in chosen:
+            got = INJECTORS[kind](tables, [oid], class_params.get(kind, {}))
+            if got:
+                reasons.append(got[0]["expected_prematch_reason"])
+
+        expected = next((r for r in PREMATCH_ORDER if r in reasons), reasons[0] if reasons else "")
+        rows.append(_manifest_row(
+            TYPE_COMPOUND, oid,
+            {"components": chosen, "parts": parts},
+            ["见各分量证据"],
+            expected,
+            is_holdout=False,
+            is_compound=True,
+            expected_reasons=reasons,
+        ))
+    return rows
+
+
 def build_manifest(rows: list[dict], seed: int, injected_at: str) -> str:
     """每行一条 JSON：diff_id / type / params / 期望原因与证据 / seed。"""
     out = []
@@ -324,7 +489,9 @@ def build_manifest(rows: list[dict], seed: int, injected_at: str) -> str:
                     "order_id": row["order_id"],
                     "type": row["type"],
                     "subtype": None,  # 二级类标签
-                    "is_compound": False,  # 复合注入
+                    "is_compound": bool(row.get("is_compound", False)),
+                    "is_holdout": bool(row.get("is_holdout", False)),
+                    "expected_reasons": row.get("expected_reasons"),
                     "params": row["params"],
                     "expected_reason": row["expected_reason"],
                     "expected_prematch_reason": row["expected_prematch_reason"],
@@ -372,6 +539,26 @@ def main() -> int:
         picked |= set(take)
         manifest_rows += INJECTORS[name](tables, take, spec.get("params", {}))
 
+    # holdout 3 类：与主线共用抽样池，但不与已抽的单重叠
+    for name, spec in cfg.get("holdout", {}).items():
+        if not spec.get("enabled", True) or name not in HOLDOUT_INJECTORS:
+            continue
+        count = int(spec["count"])
+        pool = [oid for oid in candidates if oid not in picked]
+        take = rng.sample(pool, k=min(count, len(pool)))
+        picked |= set(take)
+        manifest_rows += HOLDOUT_INJECTORS[name](tables, take, spec.get("params", {}))
+
+    # 复合注入：同一单叠加 2 类 / 3 类
+    class_params = {n: s.get("params", {}) for n, s in cfg["classes"].items()}
+    for subtype, spec in cfg.get("compound", {}).items():
+        count = int(spec["count"])
+        parts = int(spec["params"]["components"])
+        pool = [oid for oid in candidates if oid not in picked]
+        take = rng.sample(pool, k=min(count, len(pool)))
+        picked |= set(take)
+        manifest_rows += inject_compound(tables, take, parts, class_params, rng)
+
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, df in tables.items():
         df.to_parquet(out_dir / f"{name}.parquet", index=False)
@@ -387,9 +574,9 @@ def main() -> int:
     (out_dir / "MANIFEST.sha256").write_text(digest + "\n", encoding="utf-8")
 
     print(f"注入 {len(manifest_rows)} 条 → {out_dir}/manifest.jsonl")
-    for name in cfg["classes"]:
+    for name in list(cfg["classes"]) + list(cfg.get("holdout", {})) + [TYPE_COMPOUND]:
         n = sum(1 for r in manifest_rows if r["type"] == name)
-        print(f"  {name:<14} {n}")
+        print(f"  {name:<20} {n}")
     print(f"manifest sha256: {digest}")
     return 0
 
