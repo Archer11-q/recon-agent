@@ -1,0 +1,59 @@
+# 项目地图
+
+> 给人和 AI 的导航：目录职责、数据流、产物、当前进度。判据以 `docs/DESIGN.md` 为准。
+
+## 一句话
+
+三账互对 → 预匹配消掉大头 → 残差走「假设—取证—证伪」→ 结论 / 弃权 / 拒绝 → 动作层幂等 + 人工确认。
+
+## 目录
+
+    recon-agent/
+    ├── configs/prematch.yaml   预匹配参数（唯一阈值来源）
+    ├── pipeline/               数据轨：构造与判定
+    ├── injector/               注入：造差异 + 清单校验
+    ├── tests/                  单测
+    ├── scripts/run_all.sh      一条命令跑全链
+    ├── data/                   产物（不入库）
+    └── docs/                   设计基线、口径、报告
+
+逐模块一句话：
+
+| 文件 | 职责 |
+|---|---|
+| `pipeline/profile_raw.py` | 原始 CSV 画像 → `docs/data_profile.md` |
+| `pipeline/build.py` | 三账构造 → `orders / payments / gl_ledger / batch_meta.parquet` |
+| `pipeline/check.py` | 三账一致性 + 预匹配自检 → `docs/build_check.md` |
+| `pipeline/prematch.py` | 预匹配 → `matched / residual.parquet` + `prematch_stats.json` |
+| `pipeline/prematch_grid.py` | 时间窗 × 容差网格 → `docs/prematch_grid.md` |
+| `pipeline/audit_matched.py` | 假对平分层抽查 → `docs/false_match_audit.md` |
+| `injector/generate.py` | 6 主线 + 3 holdout + 复合注入 → `data/injected/` + `manifest.jsonl` |
+| `injector/verify.py` | 清单校验：哈希 / 样本量 / 字段 |
+
+## 数据流
+
+    raw CSV → build → 三账 parquet → prematch → matched / residual
+            → （W6 起）Agent 诊断 → （W5）动作层 → （W6）评测
+
+## 产物与 source of truth
+
+| 产物 | 生成者 | 入库 |
+|---|---|---|
+| `data/*.parquet`、`data/injected/**`、`manifest.jsonl` | build / injector | 否（`data/*` 忽略） |
+| `data/PROVENANCE.md` | 手写 | 是 |
+| `docs/data_profile.md`、`build_check.md`、`prematch_grid.md`、`false_match_audit.md` | 脚本生成 | 是 |
+| `docs/DESIGN.md` | 冻结基线 | 是 |
+
+## 当前进度（截至 D31）
+
+- 已完成：数据轨（三账构造 / 自检 / 预匹配 / 参数网格 / 假对平抽查 / 注入 6+3+复合 / 清单校验）、
+  一键脚本、设计基线入库。
+- 未开始：证据源工具层（W6/Day32）、诊断循环、动作层、评测框架。
+- 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1。
+
+## 常用命令
+
+    bash scripts/run_all.sh
+    python -m pipeline.build | check | prematch | audit_matched | prematch_grid
+    python -m injector.generate | verify
+    pytest -q
