@@ -1,0 +1,37 @@
+name: CI
+
+# push 到 main 自动跑；PR 也跑；需要手动重跑时在 Actions 页面点 Run workflow
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一个分支连续 push 时取消上一轮，省额度
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          # 与本地 .venv 一致；若 runner 还没有 3.14，退回 "3.13" 也能跑（依赖都有 wheel）
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 单元测试
+        # 测试全部用 tmp_path 造数据，不依赖 data/ 下的 120MB 原始数据，所以 CI 不拉数据
+        run: pytest -q
