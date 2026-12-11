@@ -16,14 +16,23 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from tools.schema import (
+    GET_BATCH_META_INPUT,
+    GET_BATCH_META_OUTPUT,
+    GET_ITEMS_TOTAL_INPUT,
+    GET_ITEMS_TOTAL_OUTPUT,
     GET_ORDER_INPUT,
     GET_ORDER_OUTPUT,
     GET_PAYMENTS_INPUT,
     GET_PAYMENTS_OUTPUT,
+    GET_REFUNDS_INPUT,
+    GET_REFUNDS_OUTPUT,
 )
 from tools.sources import EvidenceSources
 
 COST_LEVELS = ("low", "mid", "high")
+# 排序用的数值权重：D34 按「信息增益 × 证据可得性 / 查询成本」排序时直接查这张表，
+# 免得每个调用点自己写 if cost_level == "high"。
+COST_RANK = {"low": 1, "mid": 2, "high": 3}
 
 _TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
     "string": lambda v: isinstance(v, str),
@@ -106,5 +115,29 @@ TOOLS: dict[str, Tool] = {
         input_schema=GET_PAYMENTS_INPUT,
         output_schema=GET_PAYMENTS_OUTPUT,
         handler=lambda sources, args: sources.get_payments(args["order_id"]),
+    ),
+    "get_items_total": Tool(
+        name="get_items_total",
+        cost_level="mid",
+        description="查该单商品明细合计（Σ price + Σ freight）；无明细返回 gap",
+        input_schema=GET_ITEMS_TOTAL_INPUT,
+        output_schema=GET_ITEMS_TOTAL_OUTPUT,
+        handler=lambda sources, args: sources.get_items_total(args["order_id"]),
+    ),
+    "get_refunds": Tool(
+        name="get_refunds",
+        cost_level="mid",
+        description="查该单退款记录；基线无退款表、该单无退款都返回 gap",
+        input_schema=GET_REFUNDS_INPUT,
+        output_schema=GET_REFUNDS_OUTPUT,
+        handler=lambda sources, args: sources.get_refunds(args["order_id"]),
+    ),
+    "get_batch_meta": Tool(
+        name="get_batch_meta",
+        cost_level="high",
+        description="按日期查当日入账批次号与汇总；该日无批次返回 gap",
+        input_schema=GET_BATCH_META_INPUT,
+        output_schema=GET_BATCH_META_OUTPUT,
+        handler=lambda sources, args: sources.get_batch_meta(args["date"]),
     ),
 }

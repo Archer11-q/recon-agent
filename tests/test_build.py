@@ -12,6 +12,7 @@ from pipeline.build import (
     to_cents,
     build_payment_lines,
     build_received,
+    build_order_items,
 )
 
 ORDERS_HEADER = "order_id,customer_id,order_status,order_purchase_timestamp,order_approved_at"
@@ -45,7 +46,7 @@ def test_decimal_precision(tmp_path) -> None:
         ],
     )
 
-    df = build_receivable(tmp_path, load_orders(tmp_path))
+    df = build_receivable(build_order_items(tmp_path), load_orders(tmp_path))
 
     assert df.loc[0, "receivable_cents"] == 145
     assert int(df.loc[0, "receivable_cents"]) == int(145)  # 兜底防御，避免类型不同，转型错误
@@ -92,7 +93,7 @@ def test_empty_and_missing_columns(tmp_path) -> None:
     )
     write_csv(tmp_path / "olist_order_items_dataset.csv", ITEMS_HEADER, [])
 
-    df = build_receivable(tmp_path, load_orders(tmp_path))
+    df = build_receivable(build_order_items(tmp_path), load_orders(tmp_path))
 
     assert len(df) == 1  # 只命中 orders 订单
     assert df.loc[0, "has_items"] == False
@@ -106,7 +107,7 @@ def test_empty_and_missing_columns(tmp_path) -> None:
     )
 
     with pytest.raises(DataQualityError) as e:
-        build_receivable(tmp_path, load_orders(tmp_path))
+        build_receivable(build_order_items(tmp_path), load_orders(tmp_path))
 
     assert "price" in str(e)
 
@@ -130,3 +131,31 @@ def test_payment_lines_are_source_of_truth(tmp_path) -> None:
     assert int(received.loc[0, "received_cents"]) == 3871
     # 不变式：行表合计 == 汇总视图实收额
     assert int(lines["value_cents"].sum()) == int(received["received_cents"].sum())
+
+
+def test_order_items_group_into_receivable(tmp_path) -> None:
+    """order_items 是应收额唯一真源：订单账必须由它聚合派生，不许再读一遍 CSV。"""
+    write_csv(
+        tmp_path / "olist_orders_dataset.csv",
+        ORDERS_HEADER,
+        ["o1,c1,delivered,2018-01-01 10:00:00,2018-01-01 10:05:00"],
+    )
+    write_csv(
+        tmp_path / "olist_order_items_dataset.csv",
+        ITEMS_HEADER,
+        [
+            "o1,1,p1,s1,2018-01-05,35.00,0.71",  # 3500 + 71
+            "o1,2,p2,s1,2018-01-05,3.00,0.00",  # 300 + 0
+        ],
+    )
+
+    items = build_order_items(tmp_path)
+    receivable = build_receivable(items, load_orders(tmp_path))
+
+    assert len(items) == 2
+    assert int(items["price_cents"].sum()) == 3800
+    assert int(items["freight_cents"].sum()) == 71
+    assert int(receivable.loc[0, "n_items"]) == 2
+    # 不变式：行表合计 == 订单账应收额
+    assert int(items["price_cents"].sum() + items["freight_cents"].sum()) == \
+           int(receivable.loc[0, "receivable_cents"])

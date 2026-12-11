@@ -61,7 +61,7 @@ def load_config(path: Path) -> dict:
 
 def load_tables(data_dir: Path) -> dict[str, pd.DataFrame]:
     # payments 不读盘：它是 payment_lines 的汇总视图，读进来就等于存在两份口径
-    names = ["orders", "gl_ledger", "batch_meta", "payment_lines"]
+    names = ["orders", "gl_ledger", "batch_meta", "payment_lines", "order_items"]
     missing = [n for n in names if not (data_dir / f"{n}.parquet").exists()]
     if missing:
         raise SystemExit(f"[injector] 缺少 {missing}，先跑 python -m pipeline.build")

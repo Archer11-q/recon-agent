@@ -96,8 +96,13 @@ def load_orders(raw: Path) -> pandas.DataFrame:
     return orders
 
 
-def build_receivable(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
-    """订单账：orders 左连接 items 聚合。"""
+def build_order_items(raw: Path) -> pd.DataFrame:
+    """订单行：order_items 一行一件商品，是订单应收额的唯一真源。
+
+    为什么单独出一张表：设计文档 §6 的 get_items_total 要的是 Σ(price + freight)，
+    但它必须能看到逐件明细，否则只能复述 orders.receivable_cents —— 那样"中成本"和"无明细 → gap"就都是假的。
+    应收额由这张表聚合派生，和 payments 由 payment_lines 派生同一个套路。
+    """
     items = read_table(
         raw / ITEMS_CSV,
         ["order_id", "order_item_id", "price", "freight_value"],
@@ -105,6 +110,13 @@ def build_receivable(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
     # item表商品单价和运费：元转分
     items["price_cents"] = to_cents(items["price"])
     items["freight_cents"] = to_cents(items["freight_value"])
+    items["order_item_id"] = items["order_item_id"].astype("int64")
+
+    return items[["order_id", "order_item_id", "price_cents", "freight_cents"]]
+
+
+def build_receivable(items: pd.DataFrame, orders: pd.DataFrame) -> pd.DataFrame:
+    """订单账：orders 左连接 items 聚合（明细来自 build_order_items，不重复读 CSV）。"""
 
     # 按订单order_id聚合：同订单多条商品汇总
     agg = items.groupby("order_id", as_index=False).agg(
@@ -215,7 +227,7 @@ def build_batch_meta(gl: pd.DataFrame) -> pd.DataFrame:
 
 def build_stats(
         receivable: pd.DataFrame, received: pd.DataFrame, lines: pd.DataFrame,
-        gl: pd.DataFrame, meta: pd.DataFrame, *,
+        items: pd.DataFrame, gl: pd.DataFrame, meta: pd.DataFrame, *,
         out: Path, period_days: int, fee_rate: Decimal,
 ) -> dict:
     """构建统计：各账行数 / 金额合计 / 时间范围 / gap笔数。"""
@@ -237,6 +249,13 @@ def build_stats(
         "ledger": {
             "orders": entry(receivable, "orders.parquet", "receivable_cents",
                             "order_date", "has_items"),
+            # 订单行：没有单值日期列，只给行数与金额
+            "order_items": {
+                "file": str(out / "order_items.parquet"),
+                "rows": int(len(items)),
+                "amount_cents": int((items["price_cents"] + items["freight_cents"]).sum()),
+                "amount_yuan": yuan((items["price_cents"] + items["freight_cents"]).sum()),
+            },
             # 支付行没有单值日期列（pay_date 是每行都有的，但入口形状对不上），单独给最小统计
             "payment_lines": {
                 "file": str(out / "payment_lines.parquet"),
@@ -271,7 +290,8 @@ def main() -> int:
 
     # 加载订单 → 构建订单应收账 → 构建支付实收账 → 生成凭证账 → 生成批次汇总
     orders = load_orders(args.raw)
-    receivable = build_receivable(args.raw, orders)
+    items = build_order_items(args.raw)  # 订单行：应收额的唯一真源
+    receivable = build_receivable(items, orders)  # 订单账：由行表聚合派生
     lines = build_payment_lines(args.raw, orders)  # 支付行：唯一真源
     received = build_received(lines, orders)  # 支付账：由行表派生的汇总视图
     gl = build_gl_ledger(received, period_days=args.period_days, fee_rate=fee_rate)
@@ -280,16 +300,20 @@ def main() -> int:
     # 创建输出目录，父目录不存在自动创建，目录已存在不报错
     args.out.mkdir(parents=True, exist_ok=True)
     receivable.to_parquet(args.out / "orders.parquet", index=False)
+    items.to_parquet(args.out / "order_items.parquet", index=False)
     lines.to_parquet(args.out / "payment_lines.parquet", index=False)
     received.to_parquet(args.out / "payments.parquet", index=False)
     gl.to_parquet(args.out / "gl_ledger.parquet", index=False)
     meta.to_parquet(args.out / "batch_meta.parquet", index=False)
 
     # 构建统计：行数 / 金额统计 / 时间范围 / gap笔数
-    stats = build_stats(receivable, received, lines, gl, meta,
+    stats = build_stats(receivable, received, lines, items, gl, meta,
                         out=args.out, period_days=args.period_days, fee_rate=fee_rate)
     (args.out / "build_stats.json").write_text(
         json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    print(f"订单行 {args.out / 'order_items.parquet'}：{len(items)} 行（订单应收额唯一真源）")
+    print(f"  行金额合计 : {yuan((items['price_cents'] + items['freight_cents']).sum())}")
 
     print(f"订单账 {args.out / 'orders.parquet'}：{len(receivable)} 行")
     print(f"  应收额合计 : {yuan(receivable['receivable_cents'].sum())}")

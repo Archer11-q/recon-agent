@@ -42,12 +42,16 @@ PER_CLASS = 2
 def build_baseline(root: Path) -> None:
     """造一份最小三账：每单一条支付、金额带零头（保证精度截断类有差额）。"""
     root.mkdir(parents=True, exist_ok=True)
-    orders, payments, payment_lines, gl = [], [], [], []
+    orders, order_items, payments, payment_lines, gl = [], [], [], [], []
 
     for i in range(N):
         oid = f"o{i:03d}"
         received = 10_000 + i * 137  # 带角分，precision_truncation 才有差额
         entry = pd.Timestamp("2018-03-02 10:00:00") + pd.Timedelta(days=i)
+        order_items.append({
+            "order_id": oid, "order_item_id": 1,
+            "price_cents": received, "freight_cents": 0
+        })
         orders.append({
             "order_id": oid, "order_date": entry - pd.Timedelta(days=1),
             "order_status": "delivered", "customer_id": f"c{i}",
@@ -68,6 +72,7 @@ def build_baseline(root: Path) -> None:
             "amount_cents": received, "fee_cents": 0,
         })
 
+    pd.DataFrame(order_items).to_parquet(root / "order_items.parquet", index=False)
     pd.DataFrame(orders).to_parquet(root / "orders.parquet", index=False)
     pd.DataFrame(payments).to_parquet(root / "payments.parquet", index=False)
     pd.DataFrame(payment_lines).to_parquet(root / "payment_lines.parquet", index=False)

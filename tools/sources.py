@@ -27,7 +27,22 @@ LINE_COLUMNS = [
     "order_id", "payment_sequential", "payment_type",
     "payment_installments", "value_cents",
 ]
-PAYMENT_COLUMNS = ["order_id", "pay_date", "n_payments", "has_payment", "received_cents"]
+PAYMENT_COLUMNS = [
+    "order_id", "pay_date", "n_payments",
+    "has_payment", "received_cents"
+]
+ITEM_COLUMNS = [
+    "order_id", "order_item_id",
+    "price_cents", "freight_cents"
+]
+REFUND_COLUMNS = [
+    "refund_id", "order_id",
+    "refund_amount_cents", "refund_date"
+]
+BATCH_COLUMNS = [
+    "batch_id", "entry_date",
+    "n_entries", "total_amount_cents"
+]
 
 
 def gap(reason: str, what_is_missing: str) -> dict:
@@ -135,5 +150,90 @@ class EvidenceSources:
                     }
                     for _, line in lines.iterrows()
                 ],
+            },
+        }
+
+    def get_items_total(self, order_id: str) -> dict:
+        """查该单商品明细合计（成本：中 —— 比订单账多一层行级明细）。
+
+        无明细 → 缺口（设计文档 §6：无明细 → missing_evidence）。
+        不许拿 orders.receivable_cents 兜底补数，
+        兜底会把"没有商品行"伪装成"商品侧齐全"，缺口就查不出来了。
+        Agent 会误以为商品侧是齐的。
+        """
+        items, g = self._read("order_items", ITEM_COLUMNS)
+        if g:
+            return g
+
+        rows = items.loc[items["order_id"] == order_id]
+        if rows.empty:
+            return gap("row_missing", f"order_items 中查不到订单 {order_id} 的商品明细")
+
+        price = int(rows["price_cents"].sum())
+        freight = int(rows["freight_cents"].sum())
+        return {
+            "status": "ok",
+            "data": {
+                "order_id": order_id,
+                "n_items": int(rows.shape[0]),
+                "items_price_cents": price,
+                "items_freight_cents": freight,
+                "total_cents": price + freight,
+            },
+        }
+
+    def get_refunds(self, order_id: str) -> dict:
+        """查该单退款记录（成本：中）。
+
+        基线里根本没有退款表（Olist 无退款数据，全来自注入），所以"表不存在"是
+        合法缺口；表在但该单没退款，同样算缺口（设计文档 §6：表空 → missing_evidence）。
+        """
+        refunds, g = self._read("refunds", REFUND_COLUMNS)
+        if g:
+            return g
+
+        rows = refunds.loc[refunds["order_id"] == order_id].sort_values("refund_date")
+        if rows.empty:
+            return gap("row_missing", f"refunds 中查不到订单 {order_id} 的退款记录")
+
+        return {
+            "status": "ok",
+            "data": {
+                "order_id": order_id,
+                "total_refund_cents": int(rows["refund_amount_cents"].sum()),
+                "refunds": [
+                    {
+                        "refund_id": str(row["refund_id"]),
+                        "amount_cents": int(row["refund_amount_cents"]),
+                        "refund_date": _iso(row["refund_date"]),
+                    }
+                    for _, row in rows.iterrows()
+                ],
+            },
+        }
+
+    def get_batch_meta(self, date: str) -> dict:
+        """查某一天的入账批次号与汇总（成本：高 —— 按日全表扫一遍）。
+
+        日期格式错在 registry 的 schema 层就被拦成 error(invalid_arguments)，
+        这里只负责"批次查不到"这一种缺口，不重复校验格式。
+        """
+        meta, g = self._read("batch_meta", BATCH_COLUMNS)
+        if g:
+            return g
+
+        batch_id = f"GL-{date.replace('-', '')}"
+        rows = meta.loc[meta["batch_id"] == batch_id]
+        if rows.empty:
+            return gap("row_missing", f"batch_meta 中查不到批次 {batch_id}")
+
+        row = rows.iloc[0]
+        return {
+            "status": "ok",
+            "data": {
+                "batch_id": str(row["batch_id"]),
+                "entry_date": _iso(row["entry_date"]),
+                "n_entries": int(row["n_entries"]),
+                "total_amount_cents": int(row["total_amount_cents"]),
             },
         }

@@ -18,6 +18,15 @@ ORDER_ID_PROPERTY = {
     "description": "订单号：Olist 的 32 位小写十六进制 order_id",
 }
 
+# 批次查询的入参不是订单号，而是日期：YYYY-MM-DD。
+BATCH_DATE_PATTERN = "^\\d{4}-\\d{2}-\\d{2}$"
+
+BATCH_DATE_PROPERTY = {
+    "type": "string",
+    "pattern": BATCH_DATE_PATTERN,
+    "description": "入账日期，格式 YYYY-MM-DD（对应 batch_id = GL-YYYYMMDD）",
+}
+
 # 缺口统一形状（设计文档 §6「失败语义」原文示例，逐字不改）
 GAP_SCHEMA = {
     "type": "object",
@@ -125,5 +134,108 @@ GET_PAYMENTS_OUTPUT = {
             },
         },
         GAP_SCHEMA,
+    ],
+}
+
+GET_ITEMS_TOTAL_INPUT = {
+    "type": "object",
+    "properties": {"order_id": ORDER_ID_PROPERTY},
+    "required": ["order_id"],
+    "additionalProperties": False,
+}
+
+GET_ITEMS_TOTAL_OUTPUT = {
+    "oneOf": [
+        {
+            "type": "object",
+            "required": ["status", "data"],
+            "properties": {
+                "status": {"const": "ok"},
+                "data": {
+                    "type": "object",
+                    "required": ["order_id", "n_items", "items_price_cents",
+                                 "items_freight_cents", "total_cents"],
+                    "properties": {
+                        "order_id": {"type": "string"},
+                        "n_items": {"type": "integer", "description": "该单商品件数（明细行数）"},
+                        "items_price_cents": {"type": "integer", "description": "Σ price，整数分"},
+                        "items_freight_cents": {"type": "integer", "description": "Σ freight，整数分"},
+                        "total_cents": {"type": "integer", "description": "Σ(price + freight)"},
+                    },
+                },
+            },
+        },
+        GAP_SCHEMA,  # 无明细 → row_missing：这笔单到底买了什么，拿不到
+    ],
+}
+
+GET_REFUNDS_INPUT = {
+    "type": "object",
+    "properties": {"order_id": ORDER_ID_PROPERTY},
+    "required": ["order_id"],
+    "additionalProperties": False,
+}
+
+GET_REFUNDS_OUTPUT = {
+    "oneOf": [
+        {
+            "type": "object",
+            "required": ["status", "data"],
+            "properties": {
+                "status": {"const": "ok"},
+                "data": {
+                    "type": "object",
+                    "required": ["order_id", "total_refund_cents", "refunds"],
+                    "properties": {
+                        "order_id": {"type": "string"},
+                        "total_refund_cents": {"type": "integer"},
+                        "refunds": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["refund_id", "amount_cents", "refund_date"],
+                                "properties": {
+                                    "refund_id": {"type": "string"},
+                                    "amount_cents": {"type": "integer"},
+                                    "refund_date": {"type": ["string", "null"]},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        GAP_SCHEMA,  # 基线没有退款表 / 该单没退款，都是合法缺口
+    ],
+}
+
+# 格式写死进 schema，模型填 "2017/10/03" 或 "03-10-2017" 会在边界层就被挡成 error。
+GET_BATCH_META_INPUT = {
+    "type": "object",
+    "properties": {"date": BATCH_DATE_PROPERTY},
+    "required": ["date"],
+    "additionalProperties": False,
+}
+
+GET_BATCH_META_OUTPUT = {
+    "oneOf": [
+        {
+            "type": "object",
+            "required": ["status", "data"],
+            "properties": {
+                "status": {"const": "ok"},
+                "data": {
+                    "type": "object",
+                    "required": ["batch_id", "entry_date", "n_entries", "total_amount_cents"],
+                    "properties": {
+                        "batch_id": {"type": "string", "description": "GL-YYYYMMDD"},
+                        "entry_date": {"type": ["string", "null"]},
+                        "n_entries": {"type": "integer", "description": "当日入账笔数"},
+                        "total_amount_cents": {"type": "integer", "description": "当日入账额合计"},
+                    },
+                },
+            },
+        },
+        GAP_SCHEMA,  # 该日无批次 → row_missing
     ],
 }

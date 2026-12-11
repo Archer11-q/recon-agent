@@ -5,11 +5,12 @@
     TOOLS / call_tool           工具元数据与统一调用边界（带参数校验）
 """
 
-from tools.registry import COST_LEVELS, TOOLS, Tool, call_tool, validate_args
+from tools.registry import COST_LEVELS, COST_RANK, TOOLS, Tool, call_tool, validate_args
 from tools.sources import EvidenceSources, gap
 
 __all__ = [
     "COST_LEVELS",
+    "COST_RANK",
     "TOOLS",
     "EvidenceSources",
     "Tool",
