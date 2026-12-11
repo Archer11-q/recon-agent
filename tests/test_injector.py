@@ -42,7 +42,7 @@ PER_CLASS = 2
 def build_baseline(root: Path) -> None:
     """造一份最小三账：每单一条支付、金额带零头（保证精度截断类有差额）。"""
     root.mkdir(parents=True, exist_ok=True)
-    orders, payments, gl = [], [], []
+    orders, payments, payment_lines, gl = [], [], [], []
 
     for i in range(N):
         oid = f"o{i:03d}"
@@ -57,6 +57,12 @@ def build_baseline(root: Path) -> None:
             "order_id": oid, "pay_date": entry - pd.Timedelta(days=1),
             "n_payments": 1, "has_payment": True, "received_cents": received,
         })
+        # 支付账是 payment_lines 的派生视图，基线必须同时给出行表
+        payment_lines.append({
+            "order_id": oid, "payment_sequential": 1, "payment_type": "credit_card",
+            "payment_installments": 1, "value_cents": received,
+            "pay_date": entry - pd.Timedelta(days=1),
+        })
         gl.append({
             "order_id": oid, "entry_date": entry, "batch_id": f"GL-{entry:%Y%m%d}",
             "amount_cents": received, "fee_cents": 0,
@@ -64,6 +70,7 @@ def build_baseline(root: Path) -> None:
 
     pd.DataFrame(orders).to_parquet(root / "orders.parquet", index=False)
     pd.DataFrame(payments).to_parquet(root / "payments.parquet", index=False)
+    pd.DataFrame(payment_lines).to_parquet(root / "payment_lines.parquet", index=False)
     gl_df = pd.DataFrame(gl)
     gl_df.to_parquet(root / "gl_ledger.parquet", index=False)
 

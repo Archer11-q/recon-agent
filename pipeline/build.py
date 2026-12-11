@@ -1,12 +1,13 @@
 """三账构造——订单账应收额、支付账实收额，落parquet。
 
 用法：
-    puthon -m pipeline.build
+    python -m pipeline.build
     python -m pipeline.build --raw data/raw --out data --period-days 1 --fee-rate 0
 
 口径见data/PROVENANCE.md §3：
     订单账 应收额 = Σ(price) + Σ(freight)，按 order_id 聚合；无 items 的订单标 gap
-    支付账 实收额 = Σ(payment_value)，按 order_id 聚合
+    支付行 payment_lines = order_payments 原样一行一笔，是支付账的唯一真源
+    支付账 payments = 由 payment_lines 按 order_id 聚合出的【汇总视图】，不另读一遍 CSV
     支付日 = order_approved_at，缺失回退order_purchase_timestamp
     凭证账 入账日 = 支付日 + period_days；入账额 = 实收 × (1 - fee_rate)，基准费率 0
     批次表 按入账日聚合，批次号 GL-YYYYMMDD
@@ -132,23 +133,50 @@ def build_receivable(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
     ]
 
 
-def build_received(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
-    """支付账：payment 聚合后按 order_id 挂回订单（没有支付的也保留，标 gap）。"""
+def build_payment_lines(raw: Path, orders: pd.DataFrame) -> pd.DataFrame:
+    """支付行：order_payments 原样一行一笔，是支付账的唯一真源。
+
+    为什么不直接拿 payments.parquet：那张表是订单级聚合视图，看不到
+    payment_type / payment_installments / 每行金额，而设计文档 §6 的
+    get_payments 必须返回「全部支付行（含 sequential）」。
+    两个消费者（预匹配看汇总、Agent 看明细）共用同一份行表，才不会各算一遍。
+    """
     pay = read_table(
         raw / PAYMENTS_CSV,
-        ["order_id", "payment_sequential", "payment_value"],
+        ["order_id", "payment_sequential", "payment_type",
+         "payment_installments", "payment_value"],
     )
-    # 支付金额：元转分
+    # 金额：元字符串 → 分；序号与期数在 CSV 里是字符串，转整数
     pay["value_cents"] = to_cents(pay["payment_value"])
+    pay["payment_sequential"] = pay["payment_sequential"].astype("int64")
+    pay["payment_installments"] = pay["payment_installments"].astype("int64")
 
-    # 按订单聚合：同一订单多条支付流水汇总
-    agg = pay.groupby("order_id", as_index=False).agg(
+    # 支付日不是支付 CSV 的列（它来自 orders.order_approved_at，空则回退下单时间），
+    # 但它是"这笔支付什么时候到的"这个证据的时间属性，所以挂到每一行上，
+    # 支付账视图才能只由行表派生，不用回头再读订单表。
+    lines = pay.merge(orders[["order_id", "pay_date"]], on="order_id", how="left")
+
+    return lines[["order_id", "payment_sequential", "payment_type",
+                  "payment_installments", "value_cents", "pay_date"]]
+
+
+def build_received(lines: pd.DataFrame, orders: pd.DataFrame) -> pd.DataFrame:
+    """支付账汇总视图：由支付行 groupby 派生（没有支付的也保留，标 gap）。
+
+    注意 payments.parquet 不是支付账本身，只是"一单一行"的汇总视图；
+    真源是 payment_lines.parquet。所以这里没有 raw 参数——不再有第二次读 CSV，
+    注入器改完行表重算这个函数，账就是对的，不会出现「行改了、聚合没改」的漂移。
+    """
+    # 按订单聚合：同一订单多条支付流水汇总；支付日同一单只有一天，取 min 即可
+    agg = lines.groupby("order_id", as_index=False).agg(
         received_cents=("value_cents", "sum"),  # 实收额
         n_payments=("payment_sequential", "count"),  # 该订单一共几笔支付
+        pay_date=("pay_date", "min"),
     )
 
-    df = orders[["order_id", "pay_date"]].merge(agg, on="order_id", how="left")
+    df = orders[["order_id"]].merge(agg, on="order_id", how="left")
     df["has_payment"] = df["n_payments"].notna()
+    # 无支付的单没有支付日（旧实现从订单代理时间带过来，属冗余；时间只对已支付的有意义）
     df["received_cents"] = df["received_cents"].astype("Int64")
     df["n_payments"] = df["n_payments"].astype("Int64")
 
@@ -186,7 +214,7 @@ def build_batch_meta(gl: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_stats(
-        receivable: pd.DataFrame, received: pd.DataFrame,
+        receivable: pd.DataFrame, received: pd.DataFrame, lines: pd.DataFrame,
         gl: pd.DataFrame, meta: pd.DataFrame, *,
         out: Path, period_days: int, fee_rate: Decimal,
 ) -> dict:
@@ -209,6 +237,13 @@ def build_stats(
         "ledger": {
             "orders": entry(receivable, "orders.parquet", "receivable_cents",
                             "order_date", "has_items"),
+            # 支付行没有单值日期列（pay_date 是每行都有的，但入口形状对不上），单独给最小统计
+            "payment_lines": {
+                "file": str(out / "payment_lines.parquet"),
+                "rows": int(len(lines)),
+                "amount_cents": int(lines["value_cents"].sum()),
+                "amount_yuan": yuan(lines["value_cents"].sum()),
+            },
             "payments": entry(received, "payments.parquet", "received_cents",
                               "pay_date", "has_payment"),
             "gl_ledger": entry(gl, "gl_ledger.parquet", "amount_cents", "entry_date"),
@@ -237,19 +272,21 @@ def main() -> int:
     # 加载订单 → 构建订单应收账 → 构建支付实收账 → 生成凭证账 → 生成批次汇总
     orders = load_orders(args.raw)
     receivable = build_receivable(args.raw, orders)
-    received = build_received(args.raw, orders)
+    lines = build_payment_lines(args.raw, orders)  # 支付行：唯一真源
+    received = build_received(lines, orders)  # 支付账：由行表派生的汇总视图
     gl = build_gl_ledger(received, period_days=args.period_days, fee_rate=fee_rate)
     meta = build_batch_meta(gl)
 
     # 创建输出目录，父目录不存在自动创建，目录已存在不报错
     args.out.mkdir(parents=True, exist_ok=True)
     receivable.to_parquet(args.out / "orders.parquet", index=False)
+    lines.to_parquet(args.out / "payment_lines.parquet", index=False)
     received.to_parquet(args.out / "payments.parquet", index=False)
     gl.to_parquet(args.out / "gl_ledger.parquet", index=False)
     meta.to_parquet(args.out / "batch_meta.parquet", index=False)
 
     # 构建统计：行数 / 金额统计 / 时间范围 / gap笔数
-    stats = build_stats(receivable, received, gl, meta,
+    stats = build_stats(receivable, received, lines, gl, meta,
                         out=args.out, period_days=args.period_days, fee_rate=fee_rate)
     (args.out / "build_stats.json").write_text(
         json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -259,7 +296,10 @@ def main() -> int:
     print(f"  无 items 订单 : {int((~receivable['has_items']).sum())} 笔（标 gap）")
     print(f"  订单日解析失败 : {int(receivable['order_date'].isna().sum())} 笔")
 
-    print(f"支付账 {args.out / 'payments.parquet'}：{len(received)} 行")
+    print(f"支付行 {args.out / 'payment_lines.parquet'}：{len(lines)} 行（支付账唯一真源）")
+    print(f"  行金额合计 : {yuan(lines['value_cents'].sum())}")
+
+    print(f"支付账 {args.out / 'payments.parquet'}：{len(received)} 行（由支付行派生的汇总视图）")
     print(f"  实收额合计 : {yuan(received['received_cents'].sum())}")
     print(f"  无支付订单 : {int((~received['has_payment']).sum())} 笔（标 gap）")
     print(f"  多笔支付订单 : {int((received['n_payments'] > 1).sum())} 笔")

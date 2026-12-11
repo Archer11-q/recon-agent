@@ -30,6 +30,8 @@ import random
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+from pipeline.build import build_received
+
 import pandas as pd
 import yaml
 
@@ -58,12 +60,14 @@ def load_config(path: Path) -> dict:
 
 
 def load_tables(data_dir: Path) -> dict[str, pd.DataFrame]:
-    names = ["orders", "payments", "gl_ledger", "batch_meta"]
+    # payments 不读盘：它是 payment_lines 的汇总视图，读进来就等于存在两份口径
+    names = ["orders", "gl_ledger", "batch_meta", "payment_lines"]
     missing = [n for n in names if not (data_dir / f"{n}.parquet").exists()]
     if missing:
         raise SystemExit(f"[injector] 缺少 {missing}，先跑 python -m pipeline.build")
 
     tables = {n: pd.read_parquet(data_dir / f"{n}.parquet") for n in names}
+    tables["payments"] = build_received(tables["payment_lines"], tables["orders"])
 
     # refunds 是 T3 注入表：基线里没有，第一次注入时建空表
     refunds_path = data_dir / "refunds.parquet"
@@ -119,6 +123,36 @@ def _manifest_row(kind: str, order_id: str, params: dict, evidence: list[str],
     return row
 
 
+def refresh_payments(tables: dict[str, pd.DataFrame]) -> None:
+    """改过支付行之后重算聚合视图。
+
+    唯一真源是 payment_lines：手改 payments 的 n_payments / received_cents，
+    注入后的快照就会出现「n_payments=2 但明细只有 1 行」这种自相矛盾的证据，
+    Agent 永远诊断不出组合支付——这不是数据问题，是我们把两处口径写岔了。
+    """
+    tables["payments"] = build_received(tables["payment_lines"], tables["orders"])
+
+
+def refund_line(lines: pd.DataFrame, oid: str, refund_cents: int, refund_date) -> pd.DataFrame:
+    """把一笔渠道退款记成一条负数支付行（payment_type = refund）。
+
+    为什么不直接减 payments.received_cents：payments 是 payment_lines 的派生视图，
+    手改聚合列会被下一次 refresh_payments 覆盖——退款单会静默变回"对平"，
+    注入等于白做（D32 就踩到过：100 条退款注入全部消失）。
+    记成负数行既守住了"行表是唯一真源"，也让 Agent 在 get_payments 里直接看到退款流水。
+    """
+    current = lines.loc[lines["order_id"] == oid]
+    seq = int(current["payment_sequential"].max()) + 1 if not current.empty else 1
+    return pd.DataFrame({
+        "order_id": pd.Series([oid], dtype="string"),
+        "payment_sequential": pd.array([seq], dtype="Int64"),
+        "payment_type": pd.Series(["refund"], dtype="string"),
+        "payment_installments": pd.array([1], dtype="Int64"),
+        "value_cents": pd.array([-int(refund_cents)], dtype="Int64"),
+        "pay_date": pd.Series([pd.Timestamp(refund_date)], dtype="datetime64[us]"),
+    })
+
+
 def inject_cross_day(
         tables: dict[str, pd.DataFrame],
         order_ids: list[str],
@@ -149,29 +183,38 @@ def inject_combo_payment(
 ) -> list[dict]:
     """组合支付：把一笔收款拆成 2 笔不同支付方式，凭证只入账第一笔。
 
-    效果：支付账多行（n_payments +1）且支付额不变，凭证金额少一截 → 预匹配 R3 触发。
-    归因靠「n_payments 多行 + 多行之和 = 订单额」这条判定依据。
+    效果：payment_lines 多行且各行之和不变，凭证金额少一截 → 预匹配 R3 触发。
+    归因靠「明细多行 + 多行之和 = 订单应收」这条判定依据，所以必须真改行表：
+    只在 n_payments 上做加法的话，get_payments 只能查到 1 行，模型无从归因。
 
-    注：当前 payments.parquet 是订单级聚合，拆行只体现在 n_payments 上，
-    支付方式明细等 D32 的 get_payments 工具需要时再补 lines 表。
     """
-    pay = tables["payments"]
+    lines = tables["payment_lines"]
     gl = tables["gl_ledger"]
-    parts = int(params.get("parts", 2))
+    parts = max(2, int(params.get("parts", 2)))  # parts=1 会让下面的均分除零
     types = params.get("payment_types", ["credit_card", "voucher"])
 
-    rows = []
+    rows, replacements = [], []
     for oid in order_ids:
-        row = pay.loc[pay["order_id"] == oid]
-        if row.empty:
+        current = lines.loc[lines["order_id"] == oid].sort_values("payment_sequential")
+        if current.empty:
             continue
-        received = int(row["received_cents"].iloc[0])
+        received = int(current["value_cents"].sum())
         first = received // parts  # 第一笔（凭证只认这一笔）
         gap = received - first
 
-        pay.loc[pay["order_id"] == oid, "n_payments"] = (
-                pay.loc[pay["order_id"] == oid, "n_payments"].astype("Int64") + (parts - 1)
-        )
+        # 拆成 parts 行：第一行拿 first，剩下的 gap 均分，余数补到最后一行，
+        # 保证拆完各行之和仍等于原收款额（总额不变才谈得上"只差入账"）
+        shares = [first] + [gap // (parts - 1)] * (parts - 1)
+        shares[-1] += gap - sum(shares[1:])
+        replacements.append(pd.DataFrame({
+            "order_id": pd.Series([oid] * parts, dtype="string"),
+            "payment_sequential": pd.array(range(1, parts + 1), dtype="Int64"),
+            "payment_type": pd.Series([types[i % len(types)] for i in range(parts)], dtype="string"),
+            "payment_installments": pd.array([1] * parts, dtype="Int64"),
+            "value_cents": pd.array(shares, dtype="Int64"),
+            "pay_date": current["pay_date"].iloc[0],
+        }))
+
         gl.loc[gl["order_id"] == oid, "amount_cents"] = pd.array([first], dtype="Int64")
 
         rows.append(_manifest_row(
@@ -181,7 +224,13 @@ def inject_combo_payment(
             "ledger_amount_mismatch",
         ))
 
-    tables["payments"] = pay
+    if replacements:
+        # 一次替换：被拆的单整单删掉再拼回拆好的行，避免边遍历边改同一张表
+        taken = {df["order_id"].iloc[0] for df in replacements}
+        tables["payment_lines"] = pd.concat(
+            [lines.loc[~lines["order_id"].isin(taken)], *replacements], ignore_index=True
+        )
+        refresh_payments(tables)
     # 凭证金额变了，批次汇总也要跟着重算
     tables["gl_ledger"], tables["batch_meta"] = rebuild_batch_meta(gl)
     return rows
@@ -227,20 +276,20 @@ def inject_refund_not_posted(tables, order_ids, params) -> list[dict]:
     效果：支付账净额变小（实收 = 原实收 − 退款），凭证仍记全额 → 应收 ≠ 实收 → R2 触发。
     Agent 的诊断路径：查 refunds 有记录、查 gl 无冲正（金额未减）→ 退款未回写。
     """
-    pay, refunds = tables["payments"], tables["refunds"]
+    lines, refunds = tables["payment_lines"], tables["refunds"]
     ratio = Decimal(str(params.get("refund_ratio", 0.3)))
 
-    rows, new_refunds = [], []
+    rows, new_refunds, extra_lines = [], [], []
     for i, oid in enumerate(order_ids, start=1):
-        row = pay.loc[pay["order_id"] == oid]
-        if row.empty:
+        current = lines.loc[lines["order_id"] == oid]
+        if current.empty:
             continue
-        received = int(row["received_cents"].iloc[0])
+        received = int(current["value_cents"].sum())
         refund = int((Decimal(received) * ratio).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-        refund_date = row["pay_date"].iloc[0] + pd.Timedelta(days=int(params.get("postpone_days", 5)))
+        refund_date = current["pay_date"].iloc[0] + pd.Timedelta(days=int(params.get("postpone_days", 5)))
 
-        # 渠道真的退了钱：支付账净额减少；凭证原封不动（未冲正）
-        pay.loc[pay["order_id"] == oid, "received_cents"] = pd.array([received - refund], dtype="Int64")
+        # 渠道真的退了钱：支付行里多一条负数；凭证原封不动（未冲正）
+        extra_lines.append(refund_line(lines, oid, refund, refund_date))
         new_refunds.append({
             "refund_id": f"R-{len(refunds) + i:04d}",
             "order_id": oid,
@@ -255,31 +304,39 @@ def inject_refund_not_posted(tables, order_ids, params) -> list[dict]:
         ))
 
     tables["refunds"] = pd.concat([refunds, pd.DataFrame(new_refunds)], ignore_index=True)
-    tables["payments"] = pay
+    if extra_lines:
+        tables["payment_lines"] = pd.concat([lines, *extra_lines], ignore_index=True)
+        refresh_payments(tables)
     return rows
 
 
 def inject_duplicate_charge(tables, order_ids, params) -> list[dict]:
-    """重复扣款：复制一条同额支付（n_payments +1，实收翻倍），凭证不变。
+    """重复扣款：追加 times 条与整单收款等额的支付行，凭证不变。
 
-    效果：实收 > 应收 → R2 触发。
-    证据：n_payments 多一行，且多出来的金额与某一行完全相同。
+    效果：实收 = 原额 × (1 + times) > 应收 → 预匹配 R2 触发。
+    证据：明细里存在与收款总额完全相同的多行（同额重复扣款）。
     """
-    pay = tables["payments"]
+    lines = tables["payment_lines"]
     times = int(params.get("times", 1))
 
-    rows = []
+    rows, extra_lines = [], []
     for oid in order_ids:
-        row = pay.loc[pay["order_id"] == oid]
-        if row.empty:
+        current = lines.loc[lines["order_id"] == oid].sort_values("payment_sequential")
+        if current.empty:
             continue
-        received = int(row["received_cents"].iloc[0])
+        received = int(current["value_cents"].sum())
         extra = received * times  # 复制同额：实收直接翻倍
+        last = current.iloc[-1]
+        start = int(last["payment_sequential"])
 
-        pay.loc[pay["order_id"] == oid, "received_cents"] = pd.array([received + extra], dtype="Int64")
-        pay.loc[pay["order_id"] == oid, "n_payments"] = (
-                pay.loc[pay["order_id"] == oid, "n_payments"].astype("Int64") + times
-        )
+        extra_lines.append(pd.DataFrame({
+            "order_id": pd.Series([oid] * times, dtype="string"),
+            "payment_sequential": pd.array(range(start + 1, start + times + 1), dtype="Int64"),
+            "payment_type": pd.Series([str(last["payment_type"])] * times, dtype="string"),
+            "payment_installments": pd.array([1] * times, dtype="Int64"),
+            "value_cents": pd.array([received] * times, dtype="Int64"),
+            "pay_date": last["pay_date"],
+        }))
 
         rows.append(_manifest_row(
             TYPE_DUPLICATE_CHARGE, oid,
@@ -288,7 +345,9 @@ def inject_duplicate_charge(tables, order_ids, params) -> list[dict]:
             "amount_mismatch",
         ))
 
-    tables["payments"] = pay
+    if extra_lines:
+        tables["payment_lines"] = pd.concat([lines, *extra_lines], ignore_index=True)
+        refresh_payments(tables)
     return rows
 
 
@@ -395,22 +454,22 @@ def inject_partial_refund(tables, order_ids, params) -> list[dict]:
     比主线「退款未回写」（一分没冲）更难：凭证金额确实变了，光看金额看不出来，
     必须把 refunds 的退款额和凭证的冲正额对起来。
     """
-    pay, gl, refunds = tables["payments"], tables["gl_ledger"], tables["refunds"]
+    lines, gl, refunds = tables["payment_lines"], tables["gl_ledger"], tables["refunds"]
     refund_ratio = Decimal(str(params.get("refund_ratio", 0.3)))
     reversal_ratio = Decimal(str(params.get("reversal_ratio", 0.1)))
 
-    rows, new_refunds = [], []
+    rows, new_refunds, extra_lines = [], [], []
     for i, oid in enumerate(order_ids, start=1):
-        row = pay.loc[pay["order_id"] == oid]
-        if row.empty:
+        current = lines.loc[lines["order_id"] == oid]
+        if current.empty:
             continue
-        received = int(row["received_cents"].iloc[0])
+        received = int(current["value_cents"].sum())
         refund = int((Decimal(received) * refund_ratio).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         reversal = int((Decimal(received) * reversal_ratio).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-        refund_date = row["pay_date"].iloc[0] + pd.Timedelta(days=int(params.get("postpone_days", 5)))
+        refund_date = current["pay_date"].iloc[0] + pd.Timedelta(days=int(params.get("postpone_days", 5)))
 
         # 渠道退 30%，凭证只冲 10%：剩下 20% 就是「少冲」的差额
-        pay.loc[pay["order_id"] == oid, "received_cents"] = pd.array([received - refund], dtype="Int64")
+        extra_lines.append(refund_line(lines, oid, refund, refund_date))
         gl.loc[gl["order_id"] == oid, "amount_cents"] = pd.array([received - reversal], dtype="Int64")
         new_refunds.append({
             "refund_id": f"H-{len(refunds) + i:04d}",
@@ -427,7 +486,9 @@ def inject_partial_refund(tables, order_ids, params) -> list[dict]:
         ))
 
     tables["refunds"] = pd.concat([refunds, pd.DataFrame(new_refunds)], ignore_index=True)
-    tables["payments"] = pay
+    if extra_lines:
+        tables["payment_lines"] = pd.concat([lines, *extra_lines], ignore_index=True)
+        refresh_payments(tables)
     tables["gl_ledger"], tables["batch_meta"] = rebuild_batch_meta(gl)
     return rows
 

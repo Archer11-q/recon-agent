@@ -10,10 +10,13 @@ from pipeline.build import (
     build_receivable,
     load_orders,
     to_cents,
+    build_payment_lines,
+    build_received,
 )
 
 ORDERS_HEADER = "order_id,customer_id,order_status,order_purchase_timestamp,order_approved_at"
 ITEMS_HEADER = "order_id,order_item_id,product_id,seller_id,shipping_limit_date,price,freight_value"
+PAYMENTS_HEADER = "order_id,payment_sequential,payment_type,payment_installments,payment_value"
 
 
 def write_csv(path, header: str, rows: list[str]) -> None:
@@ -106,3 +109,24 @@ def test_empty_and_missing_columns(tmp_path) -> None:
         build_receivable(tmp_path, load_orders(tmp_path))
 
     assert "price" in str(e)
+
+
+def test_payment_lines_are_source_of_truth(tmp_path) -> None:
+    """payment_lines 是支付账的唯一真源：汇总视图必须由它 groupby 派生。"""
+    write_csv(tmp_path / "olist_orders_dataset.csv", ORDERS_HEADER,
+              ["o1,c1,delivered,2018-01-01 10:00:00,2018-01-01 10:05:00"])
+    write_csv(tmp_path / "olist_order_payments_dataset.csv", PAYMENTS_HEADER,
+              ["o1,1,credit_card,1,20.00", "o1,2,voucher,1,18.71"])
+
+    orders = load_orders(tmp_path)
+    lines = build_payment_lines(tmp_path, orders)
+    received = build_received(lines, orders)
+
+    assert len(lines) == 2
+    assert lines["value_cents"].tolist() == [2000, 1871]
+    assert lines["pay_date"].nunique() == 1
+    assert lines["pay_date"].iloc[0] == pd.Timestamp("2018-01-01 10:05:00")
+    assert int(received.loc[0, "n_payments"]) == 2
+    assert int(received.loc[0, "received_cents"]) == 3871
+    # 不变式：行表合计 == 汇总视图实收额
+    assert int(lines["value_cents"].sum()) == int(received["received_cents"].sum())
