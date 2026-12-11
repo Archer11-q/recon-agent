@@ -55,3 +55,36 @@
 - R1 判定：**不触发**。3 天/1 分已 97.71%，高于 85% 判据与 90% 目标；放宽到 ±5 天的边际收益太小，代价是把长尾延迟全部纳入对平 → 按"宁可消除率低也不制造盲区"维持现值
 - 选点：`window=3, tol=1`（config 不改）
 - 待后续验证：271 笔"靠容差对平"里到底有没有真差异，等 D26–D28 注入器落地后，用注入样本反过来标定容差 1 分是否安全
+
+## D32 · 证据源工具层①（get_order / get_payments）
+
+- 命令：`python -m pipeline.build` → `python -m injector.generate --seed 42` → `pytest -q`
+- 新增 `tools/`：`schema.py`（入参/出参 JSON Schema）、`sources.py`（两个工具 + gap 语义）、
+  `registry.py`（元数据 + 唯一调用边界）
+- 工具口径：
+  - 成本等级都标 `low`，写在 `Tool.cost_level`，D33 的排序直接读
+  - 数据缺失 → `{"status":"gap","reason":"row_missing|table_missing|field_missing","what_is_missing":...}`，**不抛异常**
+  - 参数填错 → `{"status":"error","reason":"invalid_arguments","detail":...}`；gap 与 error 必须分开：
+    缺口进置信度（模型不该重试），填错该换参数重试
+  - 入参只允许 `order_id`，pattern 锁成 32 位小写十六进制，`additionalProperties: false`（防模型自己加参数）
+- 判据对照：每工具 ≥3 条 pytest（正常 / gap / 非法参数）→ 实际 `tests/test_tools.py` **15 条**；
+  拔掉 parquet 返回 gap 而不是异常，全部工具不依赖 Agent 层就能单测
+- 数据底座改动（影响以后每一类注入）：
+  - 新增 `data/payment_lines.parquet`（**103886 行 = 原 CSV 行数**），是支付账的唯一真源
+  - `payments.parquet` 降级为汇总视图：由 `pipeline.build.build_received()` 从行表 groupby 派生，
+    全仓对支付 CSV 只读一遍
+- 踩过的坑（按严重程度）：
+  1. **手改聚合列会被覆盖**：第一版沿用旧写法直接改 `payments.received_cents`，随后的
+     `refresh_payments()` 把它冲掉 → 100 条 `refund_not_posted` 注入全部消失，残差 3084→2984、
+     `amount_mismatch` 581→423。规则：任何改支付额的注入只能改 `payment_lines`
+  2. **退款要记成负数行**：`payment_type = refund`、金额为负，行表合计仍等于"实收"，
+     Agent 在 `get_payments` 里能直接看到退款流水（`+22980 / −6894`）
+  3. **组合支付必须真拆行**：只在 `n_payments` 上 +1 的话，`get_payments` 只返回 1 行，模型无从归因——
+     这就是 D32 前必须先补行表的原因
+  4. **无支付的单没有支付日**：`pay_date` 挂在支付行上，没支付就没有日期 →
+     `docs/build_check.md` 支付账时间下界 2016-09-15 → 2016-10-04（金额、行数、对平率不变）
+- 数字：基线 97166 / 2275 / **97.71%**；注入 96357 / 3084 / **96.90%**；归因分布逐项不变；
+  `MANIFEST.sha256` 逐字节不变（`7f9cd75f…`）
+- 单测：26 → **42 passed**（+15 工具层、+1 条「行表合计 == 汇总视图」不变式）
+- 遗留：`pipeline/check.py` 的 `load_max_installments()` 仍直接读原始支付 CSV 算分期，
+  D33 五工具联测后可改成从 `payment_lines` 聚合，届时支付 CSV 只剩 `build_payment_lines()` 一个读点

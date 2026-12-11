@@ -13,9 +13,10 @@
 ## 1. 30 秒现状
 
 - 项目：支付对账差异诊断 Agent（三账互对 → 预匹配消大头 → 残差走假设-取证-证伪 → 结论/弃权/拒绝 → 动作层）。
-- 进度：**W1 数据底座、W2 预匹配 + 注入生成全部完成**；D31 工程化收口刚做完（DESIGN / AGENTS / MAP / run_all.sh / CI / .env.example）。
-- 当前日期对应计划：D31 之后进入 **W6 = 项目主线**（不再有“项目双轨”，每天任务本身就是项目）。
-- 下一步任务：D32 证据源工具层 `get_order` / `get_payments`（JSON Schema + 成本等级 + gap 失败语义 + 每工具 ≥3 条 pytest）。
+- 进度：**W1 数据底座、W2 预匹配 + 注入生成全部完成**；D31 工程化收口、**D32 证据源工具层①（`get_order` / `get_payments`）已完成**。
+- 当前日期对应计划：**W6 = 项目主线**（不再有「项目双轨」，每天任务本身就是项目）。
+- 下一步任务：D33 证据源工具层②——`get_items_total`（中成本）/ `get_refunds`（中成本）/
+  `get_batch_meta`（高成本），5 工具全量联测，5 个工具 pytest 合计 ≥15 条。
 
 ## 2. 环境
 
@@ -34,8 +35,10 @@
 - 注入总量 809 = 主线 600（6 类×100）+ holdout 119（40+39+40）+ 复合 90（双 60 / 三 30）。
 - 基线残差归因：`gap_no_items` 775 / `gap_no_payment` 1 / `status_void` 467 / `amount_mismatch` 301 /
   `ledger_amount_mismatch` 0 / `time_out_of_window` 731 / `ledger_offset_mismatch` 0。
-- 三账规模：orders 99441 / payments 99441 / gl_ledger 99440 / batch_meta 627。
-- 单测：`pytest -q` → **26 passed**。
+- 三账规模：orders 99441 / payment_lines **103886** / payments 99441 / gl_ledger 99440 / batch_meta 627。
+- 支付账两张表的分工：`payment_lines.parquet` 是**唯一真源**（一行一笔支付），`payments.parquet` 是它的
+  **汇总视图**（一行一单），由 `build_received()` 派生；不要再按「聚合表」理解 payments。
+- 单测：`pytest -q` → **42 passed**（D32 起；原 26）。
 
 ## 4. 已定死的口径（动了就前功尽弃）
 
@@ -53,19 +56,24 @@
    （`injected_at` 写死，不许 `now()`）。
 7. **两种“期望”不是一回事**：manifest 的 `expected_reason` 是 Agent 要诊断出的差异类型；
    `expected_prematch_reason` 是预匹配会把它拦进哪个证据缺口桶。别混用。
+8. **`payments.parquet` 是视图，真源是 `payment_lines.parquet`**：任何改支付额的注入只能改行表，
+   改完调 `build_received()` 重算视图；手改 `payments.received_cents` 会被下一次重算覆盖
+   （D32 就这样静默丢掉 100 条退款注入）。
 
 ## 5. 已知坑与欠账（进项目主线前要知道）
 
-- **`payments.parquet` 是订单级聚合**：没有 `payment_type` / `payment_installments` 明细。
-  D32 的 `get_payments` 需要行级数据，必须先补一张 `payment_lines.parquet`（build.py 加产出），
-  manifest 里已经记了注入时“拟拆成的两笔类型”，可以对照。
+- ~~`payments.parquet` 只有订单级聚合~~ **已解决（D32）**：新增 `payment_lines.parquet` 为唯一真源，
+  `payments.parquet` 改为汇总视图；组合支付真拆行、重复扣款加行、退款记负数行。
+- **工具层还缺 3 个源**（D33）：`get_items_total` / `get_refunds` / `get_batch_meta`；
+  `get_refunds` 依赖注入侧的 `refunds.parquet`（基线里没有这张表，空表是合法 gap）。
+- `pipeline/check.py` 的 `load_max_installments()` 还自己读一遍原始支付 CSV，可并入 `payment_lines`。
 - **holdout 的 `precision_truncation` 差额是 1–99 分**，不是设计文档写的 0.01：
   1 分会落进 1 分容差、被预匹配吞掉，holdout 会失效。这条偏差要写进 NOTES。
 - 复合注入的预匹配归因只取**第一个命中桶**（`order_void` 会抢先），但 manifest 里
   `expected_reasons` 保留了全部分量，评估多因时用这个字段。
 - **D30 的数据轨验收没有正式存档**：三项判据事实上都满足（97.71% ≥ 85%；假对平 0/20 且作废单
   0.47% < 1%；同 seed 哈希一致），但缺一页验收记录，建议补。
-- `docs/NOTES.md` 只写到 D25，**D26–D31 没补记录**。
+- `docs/NOTES.md` 已补到 D32，**D26–D31 仍是空的**（要回填就按 D32 的格式）。
 - 若代码里还残留 `PREMETCH_ORDER`（少一个 A）的拼写，统一改成 `PREMATCH_ORDER`。
 - CI 刚建、**还没 push 验证过**；若 runner 没有 Python 3.14，把 `ci.yml` 里改成 `"3.13"`。
 
@@ -76,8 +84,10 @@
 3. `docs/MAP.md`（目录职责、数据流）
 4. `docs/DESIGN.md` **只读与当前任务相关的章节**（W6 工具层：§6 五个证据源 + 失败语义）
 5. 要动手时再看 `docs/NOTES.md`（已定口径、踩过的坑）
+6. 动工具层时看 `tools/`：`schema.py`（入参出参）、`sources.py`（实现 + gap 语义）、
+   `registry.py`（成本等级 + 调用边界）
 
-## 7. 收到「现在我要完成 DAYxx」时的固定动作
+## 7. 收到「现在我要完成 xxx」时的固定动作
 
 1. **读计划当天那一条**（不要通读 807 行）：
    `E:\resume\project\recon_agent\AI_Agent方向实习备战_10周每日执行计划.md`
@@ -87,13 +97,20 @@
    已有实现就只补缺口，别重复造。
 3. **判断任务类型**：学习线 / 项目双轨 / W6 起的项目主线。双轨与主线可能同时存在，要说清先后。
 4. **先给方案**（3–8 行），不清楚的先问；方案与 `DESIGN.md` 冻结口径冲突时先指出来，再给替代。
-5. **按固定格式输出**：
-   - 目录树（★ 标今天新增/改动）
-   - 具体代码：**新文件给全文；既有文件的小改只给「位置 + 片段」**
-   - 代码段注释说明「这段在干什么、为什么这么写」
-   - 测试指令（带预期输出数字）；不需要测试就直接给 commit 指令
-   - commit 指令（中文描述 + 英文类型前缀）
-6. **不替他落地**：只输出到对话框；他说「帮我改」才动仓库。
+5. **按固定格式输出**（顺序固定）：
+   - 目录树：**只列今天新增/修改的文件**，逐行标「新增 / 修改」；没动的文件不要出现
+   - 代码：
+     - 新增文件 → 给**整份文件全文**，每段带注释说明「这段在干什么、为什么这么写」
+     - 修改的文件 → **小改**给「位置（函数名 / 行号）+ 改前改后片段」；**大改**给整份文件，
+       并单独用一段说明「改了什么、为什么改」
+   - 测试指令：带预期输出数字（passed 数、关键指标）；不需要测试就直接给 commit 指令
+   - commit 指令：中文描述 + 英文类型前缀（feat / fix / docs / test）
+6. **收口必须同步文档**：当天内容做完不等于完成，受影响文档要一起改：
+   `docs/NOTES.md`（当天记录：命令 / 结果 / 判据对照 / 踩过的坑）、
+   `docs/HANDOFF.md`（进度、下一步、新坑与已解决项）、
+   `docs/MAP.md`（目录与进度）、
+   以及被改动影响的口径文件（如 `data/PROVENANCE.md`）。漏文档 = 当天没做完。
+7. **不替他落地**：只输出到对话框；他说「帮我改」才动仓库。
 
 ## 7.1 其他长期习惯
 

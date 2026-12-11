@@ -12,6 +12,7 @@
     ├── configs/prematch.yaml   预匹配参数（唯一阈值来源）
     ├── pipeline/               数据轨：构造与判定
     ├── injector/               注入：造差异 + 清单校验
+    ├── tools/                  证据源工具层（Agent 取证入口）
     ├── tests/                  单测
     ├── scripts/run_all.sh      一条命令跑全链
     ├── data/                   产物（不入库）
@@ -29,6 +30,9 @@
 | `pipeline/audit_matched.py` | 假对平分层抽查 → `docs/false_match_audit.md` |
 | `injector/generate.py` | 6 主线 + 3 holdout + 复合注入 → `data/injected/` + `manifest.jsonl` |
 | `injector/verify.py` | 清单校验：哈希 / 样本量 / 字段 |
+| `tools/schema.py` | 证据源工具的入参 / 出参 JSON Schema |
+| `tools/sources.py` | 证据源实现（`get_order` / `get_payments`）+ gap 失败语义 |
+| `tools/registry.py` | 工具元数据（成本等级）+ 参数校验的唯一调用边界 |
 
 ## 数据流
 
@@ -44,12 +48,14 @@
 | `docs/data_profile.md`、`build_check.md`、`prematch_grid.md`、`false_match_audit.md` | 脚本生成 | 是 |
 | `docs/DESIGN.md` | 冻结基线 | 是 |
 
-## 当前进度（截至 D31）
+## 当前进度（截至 D32）
 
 - 已完成：数据轨（三账构造 / 自检 / 预匹配 / 参数网格 / 假对平抽查 / 注入 6+3+复合 / 清单校验）、
   一键脚本、设计基线入库。
-- 未开始：证据源工具层（W6/Day32）、诊断循环、动作层、评测框架。
-- 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1。
+- 已完成（D32 补）：**证据源工具层①** —— `tools/` + `get_order` / `get_payments`（gap 语义、成本等级 low、15 条单测）。
+- 未开始：证据源工具层②（D33 的 3 个工具）、诊断循环、动作层、评测框架。
+- 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
+  `payment_lines.parquet` 是支付账唯一真源（103886 行），`payments.parquet` 只是汇总视图。
 
 ## 常用命令
 
