@@ -88,3 +88,23 @@
 - 单测：26 → **42 passed**（+15 工具层、+1 条「行表合计 == 汇总视图」不变式）
 - 遗留：`pipeline/check.py` 的 `load_max_installments()` 仍直接读原始支付 CSV 算分期，
   D33 五工具联测后可改成从 `payment_lines` 聚合，届时支付 CSV 只剩 `build_payment_lines()` 一个读点
+
+## D33 · 证据源工具层②（items / refunds / batch_meta）
+
+- 命令：`python -m pipeline.build` → `python -m injector.generate --seed 42` → `pytest -q`
+- 新增 `data/order_items.parquet`（**112650 行，一行一件商品**）：订单应收额的唯一真源，
+  `orders.receivable_cents` 改为由它 groupby 派生（和 payment_lines → payments 同一个套路）
+- 三个新工具（成本等级进 registry 元数据）：
+  - `get_items_total`（mid）→ Σ price / Σ freight / 件数；无明细 → `row_missing`，**不许拿订单账应收额兜底**
+  - `get_refunds`（mid）→ 退款记录与合计；基线没有退款表（Olist 无退款数据）→ `table_missing`，
+    空表或该单无退款 → `row_missing`
+  - `get_batch_meta`（high，**入参是 `date` 不是 order_id**）→ 按 `GL-YYYYMMDD` 查当日批次号与汇总；
+    该日无批次 → `row_missing`
+- `COST_RANK = {low: 1, mid: 2, high: 3}` 进 registry：D34 排序直接查表，不在调用点写 if
+- 判据对照：5 个工具 pytest 全绿 → 实际 **61 passed**（`test_tools` 33 条）；
+  每个工具都覆盖 正常 / gap / 缺表 / 非法参数，且"五工具同一份快照联测"单独一条
+- 失败语义逐行对 §6：查不到 → `row_missing`；表不存在 → `table_missing`；
+  日期格式错 → `error(invalid_arguments)`，在 registry 边界层就挡掉，不落到工具里
+- 数字：基线 97166 / 2275 / 97.71%；注入 96357 / 3084 / 96.90%；`MANIFEST.sha256` 逐字节不变
+- 坑：`build_receivable` 改成吃行表后，`tests/test_build.py` 里 `pytest.raises` 那一处也调它，
+  漏改会直接 `'PosixPath' object has no attribute 'groupby'`

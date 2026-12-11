@@ -13,10 +13,11 @@
 ## 1. 30 秒现状
 
 - 项目：支付对账差异诊断 Agent（三账互对 → 预匹配消大头 → 残差走假设-取证-证伪 → 结论/弃权/拒绝 → 动作层）。
-- 进度：**W1 数据底座、W2 预匹配 + 注入生成全部完成**；D31 工程化收口、**D32 证据源工具层①（`get_order` / `get_payments`）已完成**。
+- 进度：**W1 数据底座、W2 预匹配 + 注入生成全部完成**；D31 工程化收口、D32 证据源工具层①、
+  **D33 证据源工具层②（5 个源全部就位）已完成**。
 - 当前日期对应计划：**W6 = 项目主线**（不再有「项目双轨」，每天任务本身就是项目）。
-- 下一步任务：D33 证据源工具层②——`get_items_total`（中成本）/ `get_refunds`（中成本）/
-  `get_batch_meta`（高成本），5 工具全量联测，5 个工具 pytest 合计 ≥15 条。
+- 下一步任务：D34 诊断循环①——6 类假设集（每条必须写得出「用哪个源、看哪个字段、判定条件是什么」）
+  + 打分排序（信息增益 × 证据可得性 / 查询成本，一次只调一个源）。
 
 ## 2. 环境
 
@@ -35,10 +36,11 @@
 - 注入总量 809 = 主线 600（6 类×100）+ holdout 119（40+39+40）+ 复合 90（双 60 / 三 30）。
 - 基线残差归因：`gap_no_items` 775 / `gap_no_payment` 1 / `status_void` 467 / `amount_mismatch` 301 /
   `ledger_amount_mismatch` 0 / `time_out_of_window` 731 / `ledger_offset_mismatch` 0。
-- 三账规模：orders 99441 / payment_lines **103886** / payments 99441 / gl_ledger 99440 / batch_meta 627。
+- 三账规模：orders 99441 / order_items **112650** / payment_lines **103886** / payments 99441 /
+  gl_ledger 99440 / batch_meta 627。
 - 支付账两张表的分工：`payment_lines.parquet` 是**唯一真源**（一行一笔支付），`payments.parquet` 是它的
   **汇总视图**（一行一单），由 `build_received()` 派生；不要再按「聚合表」理解 payments。
-- 单测：`pytest -q` → **42 passed**（D32 起；原 26）。
+- 单测：`pytest -q` → **61 passed**（D33 起；D32 是 42）。
 
 ## 4. 已定死的口径（动了就前功尽弃）
 
@@ -56,16 +58,17 @@
    （`injected_at` 写死，不许 `now()`）。
 7. **两种“期望”不是一回事**：manifest 的 `expected_reason` 是 Agent 要诊断出的差异类型；
    `expected_prematch_reason` 是预匹配会把它拦进哪个证据缺口桶。别混用。
-8. **`payments.parquet` 是视图，真源是 `payment_lines.parquet`**：任何改支付额的注入只能改行表，
-   改完调 `build_received()` 重算视图；手改 `payments.received_cents` 会被下一次重算覆盖
-   （D32 就这样静默丢掉 100 条退款注入）。
+8. **汇总表都是视图，行表才是真源**：`payment_lines → payments`（改支付额必须改行表再调
+   `build_received()`），`order_items → orders.receivable_cents`（改明细必须改行表再调
+   `build_receivable()`）。手改聚合列会被下一次重算覆盖（D32 就这样静默丢掉 100 条退款注入）。
 
 ## 5. 已知坑与欠账（进项目主线前要知道）
 
 - ~~`payments.parquet` 只有订单级聚合~~ **已解决（D32）**：新增 `payment_lines.parquet` 为唯一真源，
   `payments.parquet` 改为汇总视图；组合支付真拆行、重复扣款加行、退款记负数行。
-- **工具层还缺 3 个源**（D33）：`get_items_total` / `get_refunds` / `get_batch_meta`；
-  `get_refunds` 依赖注入侧的 `refunds.parquet`（基线里没有这张表，空表是合法 gap）。
+- **5 个源齐了**（D33）：cost 分级 low/low/mid/mid/high，`COST_RANK` 在 `tools/registry.py`；
+  下一步 D34 才用得上它排序。注意 `get_refunds` 在基线永远返回 gap——Olist 没有退款表，
+  只有注入快照才有 `refunds.parquet`，这是设计内的合法缺口，不是 bug。
 - `pipeline/check.py` 的 `load_max_installments()` 还自己读一遍原始支付 CSV，可并入 `payment_lines`。
 - **holdout 的 `precision_truncation` 差额是 1–99 分**，不是设计文档写的 0.01：
   1 分会落进 1 分容差、被预匹配吞掉，holdout 会失效。这条偏差要写进 NOTES。

@@ -30,6 +30,7 @@
 | olist_order_reviews_dataset.csv | T1 真实 | 不使用：与对账无关 | — | — | 真实数据，仅存档 |
 | olist_geolocation_dataset.csv | T1 真实 | 不使用：58MB、无主键、与金额无关 | — | — | 真实数据，仅存档 |
 | product_category_name_translation.csv | T1 真实 | 品类名映射（可选） | — | — | 真实数据 |
+| order_items | T2 派生 | **订单行表，应收额唯一真源**：一行一件商品（price / freight / 件号） | 见 §3 | 不适用（派生自 CSV） | 只做金额 Decimal→分；行数与原 CSV 一致（112650）；注入不改这张表 |
 | payment_lines | T2 派生 | **支付行表，支付账唯一真源**：一行一笔支付（含 sequential / 方式 / 期数 / 金额 / 支付日） | 见 §3 | injector 会改（组合支付拆行、重复扣款加行） | 派生规则只有两条：金额 Decimal→分、支付日按订单代理时间挂到每行；行数与原 CSV 一致（103886） |
 | gl_ledger | T2 派生 | 凭证账 | 见 §3 | 不适用 | 全量派生：入账日 = 支付日 + 1 天（period_days），金额 = 实收（fee_rate = 0）；分布完全由派生规则决定，不代表任何真实财务系统 |
 | batch_meta | T2 派生 | 按日批次号与汇总 | 见 §3 | 不适用 | 按入账日聚合派生：批次号 GL-YYYYMMDD，金额为当日入账合计；"批次"是构造概念，不是真实批次 |
@@ -40,7 +41,8 @@
 
 | 账 | 源表 | 主键 | 金额字段（Decimal） | 时间字段 | 连接键 | 等级 |
 |---|---|---|---|---|---|---|
-| 订单账 | orders + order_items | orders.order_id（items 侧 order_id + order_item_id） | 应收额 = Σ(price) + Σ(freight)，按 order_id 聚合 | 订单日 = order_purchase_timestamp | order_id | T1 真实 |
+| 订单行 order_items | order_items | order_id + order_item_id | 每行 price / freight（转分） | — | order_id | 数据 T1 |
+| 订单账 orders（视图） | order_items 按 order_id 聚合 + orders 主表 | order_id（一单一行） | 应收额 = Σ(price_cents) + Σ(freight_cents) | 订单日 = order_purchase_timestamp | order_id | T1 真实 / 金额 T2 派生 |
 | 支付行 payment_lines | order_payments | order_id + payment_sequential | 每行 payment_value（转分） | 支付日 = orders.order_approved_at，空则回退 order_purchase_timestamp（代理字段） | order_id | 数据 T1 / 时间字段 T2 代理 |
 | 支付账 payments（视图） | payment_lines 按 order_id 聚合 | order_id（一单一行） | 实收额 = Σ(value_cents)；n_payments = 行数 | pay_date 取该单支付行的 min | order_id | T2 派生视图（不是独立数据源） |
 | 凭证账 gl_ledger | 由支付账派生 | order_id + entry_date（按 order 级聚合后派生，一单一行凭证） | 入账额 = 实收额 × (1 − fee_rate_base)，fee_rate_base 基准取 0 | 入账日 = 支付日 + period_days（基准 T+1，参数进 config） | order_id | T2 派生 |
@@ -60,6 +62,8 @@
    - 口径分工：预匹配这类「只看总额」的消费者读视图；`get_payments` 这类要明细的读行表。
    - 单一派生点：两张表都由 `pipeline.build.build_received()` 生成，注入器改完行表后调用同一个函数重算，不手改聚合列。
    - 支付日挂在每一行上（来自 orders 的代理时间），所以视图可以完全由行表派生；无支付的订单没有支付日。
+8. **订单账同理**：`orders.receivable_cents` 由 `order_items.parquet` 聚合派生（D33），`get_items_total` 只认行表，
+   不许拿订单账应收额兜底——否则"无明细"这条证据会被抹掉，工具也就退化成 `get_order` 的复述。
 
 ### 3.2 派生参数与产物（已落地）
 
@@ -69,7 +73,7 @@
 | fee_rate_base | 0 | 凭证金额 = 实收 × (1 − fee_rate)；注入"分期手续费"时才取 2.5% |
 | batch_id | GL-YYYYMMDD | 由入账日生成 |
 
-产物（`python -m pipeline.build`）：`data/orders.parquet`、`data/payment_lines.parquet`、`data/payments.parquet`、`data/gl_ledger.parquet`、`data/batch_meta.parquet`。金额一律 int64 分，`has_items` / `has_payment` 标 gap。
+产物（`python -m pipeline.build`）：`data/orders.parquet`、`data/order_items.parquet`、`data/payment_lines.parquet`、`data/payments.parquet`、`data/gl_ledger.parquet`、`data/batch_meta.parquet`。金额一律 int64 分，`has_items` / `has_payment` 标 gap。
 
 > **口径（D32 起定死）**：`payments.parquet` 是支付账的**汇总视图**，不是支付账本身——一行一单（`received_cents` / `n_payments` / `pay_date`），由 `payment_lines.parquet` 按 `order_id` 聚合派生。
 > 真源是 `payment_lines.parquet`（一行一笔支付）。任何"支付明细"（支付方式、分期期数、每行金额、组合支付的拆行）只能查行表；

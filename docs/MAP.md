@@ -48,14 +48,16 @@
 | `docs/data_profile.md`、`build_check.md`、`prematch_grid.md`、`false_match_audit.md` | 脚本生成 | 是 |
 | `docs/DESIGN.md` | 冻结基线 | 是 |
 
-## 当前进度（截至 D32）
+## 当前进度（截至 D33）
 
 - 已完成：数据轨（三账构造 / 自检 / 预匹配 / 参数网格 / 假对平抽查 / 注入 6+3+复合 / 清单校验）、
   一键脚本、设计基线入库。
-- 已完成（D32 补）：**证据源工具层①** —— `tools/` + `get_order` / `get_payments`（gap 语义、成本等级 low、15 条单测）。
-- 未开始：证据源工具层②（D33 的 3 个工具）、诊断循环、动作层、评测框架。
+- 已完成（D32）：**证据源工具层①** —— `get_order` / `get_payments`。
+- 已完成（D33）：**证据源工具层②** —— `get_items_total` / `get_refunds` / `get_batch_meta`，
+  5 个源齐活（low/low/mid/mid/high，`COST_RANK` 可排序），`order_items.parquet` 成为订单应收额真源。
+- 未开始：诊断循环（D34 起）、动作层、评测框架。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
-  `payment_lines.parquet` 是支付账唯一真源（103886 行），`payments.parquet` 只是汇总视图。
+  行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 
 ## 常用命令
 
