@@ -108,3 +108,39 @@
 - 数字：基线 97166 / 2275 / 97.71%；注入 96357 / 3084 / 96.90%；`MANIFEST.sha256` 逐字节不变
 - 坑：`build_receivable` 改成吃行表后，`tests/test_build.py` 里 `pytest.raises` 那一处也调它，
   漏改会直接 `'PosixPath' object has no attribute 'groupby'`
+
+## D34 · 诊断循环①（假设集 + 取证排序）
+
+- 命令：`python -m pytest -q` → **90 passed**；`bash scripts/run_all.sh` 数据不变
+- 新增 `agent/`：`hypotheses.py`（6 条假设 + 判定函数）、`scoring.py`（打分排序）、
+  `configs/agent.yaml`（先验增益 / 归因桶 boost / 可得性折扣 / 判定门槛）
+- 三态定义：`support` / `refute` / `unknown`。**gap 或字段缺失一律 unknown，不许当否定**——
+  拿不到证据 ≠ 证伪，否则缺口越多反而越"确定"，弃权机制就废了
+- 6 条假设各自落地（key 与 manifest 的 expected_reason 同名）：
+
+  | key | 证据源 | 判定条件 |
+  |---|---|---|
+  | cross_day | get_payments | 入账日 − 支付日 ≠ 1 天 且 凭证金额 = 实收 |
+  | combo_payment | get_payments | 支付行 > 1 且 Σ行 = 订单应收（容差 1 分） |
+  | installment_fee | get_payments | 存在 installments > 1 且 (实收−凭证)/实收 ∈ [0.5%, 6%] |
+  | refund_not_posted | get_refunds | 退款合计 > 0 且 凭证金额仍 = 实收 |
+  | duplicate_charge | get_payments | 存在两行同额 且 实收 > 订单应收 |
+  | order_void | get_order | 状态 ∈ {canceled, unavailable} 且 有支付 |
+
+- 打分：`先验增益 × 可得性 / 成本等级`。三样分别来自 `agent.yaml` 的 prior_gain、
+  该源的 gap 历史（gap 后乘 0.2）、`tools.registry.COST_RANK`。同分按 key 字典序，保证可复现
+- 残差桶 boost（`reason_boost`）解决"排序恒定不变"：`status_void` ×5 抬订单作废、
+  `ledger_offset_mismatch` ×3 抬跨日切单、`amount_mismatch` ×2 抬退款/重复扣款
+- 真实数据验证（3084 条残差，各桶取 1 条）：
+  - `status_void` → 首查 order_void ← get_order → **support**
+  - `ledger_offset_mismatch` → 首查 cross_day ← get_payments → **support**
+  - `ledger_amount_mismatch` → 首查 combo_payment ← get_payments → **support**
+  - `amount_mismatch` → 首查 duplicate_charge ← get_payments → **refute**（剪枝就该剪它）
+- 两个决定：
+  1. **入账日不在 5 个证据源里**（`get_batch_meta` 按日查批、不按单），所以 cross_day 的
+     `entry_date` 从残差行拿；没有为此新增第 6 个源（设计 §6 只定 5 个）
+  2. **账期与作废状态从 `configs/prematch.yaml` 读**，agent.yaml 不复制一份，避免两边对不上
+- 坑：`duplicate_charge` 的"时间接近"在支付日粒度上分辨不了（同单支付行共用 `pay_date`），
+  判定只用"同额 + 超额"，并在 describe 里写明，不许假装有时间维度
+- 遗留：`get_items_total` / `get_batch_meta` 目前没有任何假设引用（6 条只用 3 个源），
+  等 D35 循环跑起来看是否补假设，或把它们留给 holdout / 系统故障演练
