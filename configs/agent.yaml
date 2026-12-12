@@ -1,0 +1,52 @@
+# 诊断循环的排序于判定参数
+# 只放“怎么排序、怎么算一条证据成立”，不妨预匹配阈值
+# 账期/作废状态这些和预匹配共用的口径，运行时从 configs/prematch.yaml 读，不在这里复制
+
+
+version: 1
+
+# 先验增益：没有证据之前，6 类假设一样可能。
+# 等 D37 有了命中率统计再回填真实先验；在那之前别凭感觉调。
+prior_gain:
+  cross_day: 1.0
+  combo_payment: 1.0
+  installment_fee: 1.0
+  refund_not_posted: 1.0
+  duplicate_charge: 1.0
+  order_void: 1.0
+
+
+# 残差行自带预匹配归因桶（residual.reason），桶 → 假设有天然指向：
+# 命中就抬权重，否则 6 条假设的分数一样、排序恒定不变（D34 卡点）。
+# 注意这是先验排序，不是结论；support 仍然只能由证据给。
+reason_boost:
+  ledger_offset_mismatch:
+    cross_day: 3.0
+  ledger_amount_mismatch:
+    combo_payment: 2.0
+    installment_fee: 2.0
+  amount_mismatch:
+    refund_not_posted: 2.0
+    duplicate_charge: 2.0
+  status_void:
+    order_void: 5.0
+  time_out_of_window: { }
+  gap_no_items: { }
+  gap_no_payment: { }
+
+
+# 某个源已经返回过 gap：再调一次大概率还是 gap，降权但不归零
+# （同一个源往往还服务别的假设，比如 get_payments 同时管组合支付/分期/重复扣款）。
+availability_after_gap: 0.2
+default_availability: 1.0
+
+
+# 判定门槛：这不是预匹配阈值，而是"这条证据算不算成立"的区间。
+thresholds:
+  # 组合支付：多行金额之和 vs 订单应收，容差与预匹配的订单/支付容差一致（1 分）
+  combo_amount_tolerance_cents: 1
+  # 重复扣款：两条必须完全同额，差一分就不算"重复"
+  duplicate_amount_tolerance_cents: 0
+  # 分期手续费：差额占实收的比例落在这个区间才算"手续费"，避免把退款差额算成手续费
+  installment_fee_rate_min: 0.005
+  installment_fee_rate_max: 0.06
