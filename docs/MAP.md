@@ -36,6 +36,7 @@
 | `tools/registry.py` | 工具元数据（成本等级）+ 参数校验的唯一调用边界 |
 | `agent/hypotheses.py` | 6 类假设的可执行判定条件（support / refute / unknown） |
 | `agent/scoring.py` | 取证排序：先验增益 × 可得性 / 成本等级 |
+| `agent/loop.py` | 诊断循环：一次一个源取证 → 判定 → 剪枝，含单笔 CLI |
 
 ## 数据流
 
@@ -51,7 +52,7 @@
 | `docs/data_profile.md`、`build_check.md`、`prematch_grid.md`、`false_match_audit.md` | 脚本生成 | 是 |
 | `docs/DESIGN.md` | 冻结基线 | 是 |
 
-## 当前进度（截至 D34）
+## 当前进度（截至 D35）
 
 - 已完成：数据轨（三账构造 / 自检 / 预匹配 / 参数网格 / 假对平抽查 / 注入 6+3+复合 / 清单校验）、
   一键脚本、设计基线入库。
@@ -60,7 +61,8 @@
   5 个源齐活（low/low/mid/mid/high，`COST_RANK` 可排序），`order_items.parquet` 成为订单应收额真源。
 - 已完成（D34）：**诊断循环①** —— 6 条假设全部字段级可判（gap 一律 unknown），
   排序 = 先验增益 × 可得性 / 成本，残差桶 boost 避免顺序恒定。
-- 未开始：循环主体（D35）、动作层、评测框架。
+- 已完成（D35）：**诊断循环②** —— 单笔残差单 3 轮内收敛，多因结论、弃权上下文齐全。
+- 未开始：终止条件四选一与无进展（D36）、动作层、评测框架。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

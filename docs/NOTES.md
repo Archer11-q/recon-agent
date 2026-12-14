@@ -144,3 +144,16 @@
   判定只用"同额 + 超额"，并在 describe 里写明，不许假装有时间维度
 - 遗留：`get_items_total` / `get_batch_meta` 目前没有任何假设引用（6 条只用 3 个源），
   等 D35 循环跑起来看是否补假设，或把它们留给 holdout / 系统故障演练
+
+## D35 · 诊断循环②（循环主体，最小闭环）
+
+- 命令：`python -m pytest -q` → **100 passed**；`python -m agent.loop --order-id <单号> --data data/injected`
+- 实测（注入的跨日切单 `dc839b5e…`）**3 轮收敛**：第 1 轮 get_payments → cross_day=support、
+  组合/分期/重复全 refute；第 2 轮 get_order → order_void=refute；第 3 轮 get_refunds → unknown（表缺失）
+- 骨架**手写**不用 LangGraph：状态 4 个字段、动作 4 步，每步可单测；checkpoint 断点恢复是 W8 的活，
+  届时把 step 搬进 StateGraph（state 已是 dataclass + 纯函数，平移不是重写）
+- 一次取证喂多条假设：一次 get_payments 判 4 条，不是一条假设调一次工具
+- 收口：有结论且剩余假设只能靠已试过的源判 → 结论；剩余清空无结论 → 弃权；源用尽 → 弃权；超步数 → 弃权
+- 弃权必带三样：已排除项、已证实项（超步数时的当前进度）、缺哪份证据（gap 原文）
+- 坑：`agent/__init__.py` 里 import `agent.loop` 会让 `python -m agent.loop` 触发 runpy 二次导入告警
+- 遗留：只有步数刹车落地，token / 墙钟 / 无进展 / 字段非法→拒绝 四道在 D36 接
