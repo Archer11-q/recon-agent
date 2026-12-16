@@ -1,15 +1,16 @@
 """诊断循环主体：取证 -> 回灌 -> 判定 -> 剪枝，一次只调一个源。
 
-目前先使用手写循环骨架：状态 4，动作 4，手写每一步都能单测，也可以控制每轮打印假设集状态；
-待后续需要实现断电恢复再引用 LangGraph 依赖，把 step() 搬进 StateGraph 即可。
-
-一次取证的复用：一次 get_payments 同时判 4 条假设（跨日订单 / 组合支付 / 分期手续费 / 重复扣款），
-所以这里按 **源**循环、按“同源假设”批量判定，不是一条假设调用一次工具。
+三级出口（设计 §4.5）：
+  - conclusion：假设证实且证据完整 → 交 L3 动作层
+  - abstain：假设全否 / 证据不足 / 触发四道刹车（步数 / token / 墙钟 / 无进展）→ 转人工并带上下文
+  - reject：入参字段非法（单号 null / 负金额 / 空时间）→ 交数据质量队列，不调任何证据源
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -17,24 +18,111 @@ from typing import Callable
 import pandas as pd
 
 from agent.hypotheses import HYPOTHESES, REFUTE, SUPPORT
-from agent.scoring import build_params, load_config, next_source, rank, source_costs
+from agent.scoring import build_params, load_config, next_source, score_all, source_costs
 from tools import TOOLS, EvidenceSources, call_tool
 
-CONCLUSION = "conclusion"  # 结论
-ABSTAIN = "abstain"  # 弃权
+# 三级出口
+CONCLUSION = "conclusion"  # 结论 → L3
+ABSTAIN = "abstain"  # 弃权 → 人工
+REJECT = "reject"  # 拒绝诊断 → 数据质量队列
+
+# 终止原因（把正常弃权、超限弃权、无进展弃权、拒绝诊断在 trace/结果里显式区分开）
+STOP_CONCLUDED = "concluded"
+STOP_ALL_REFUTED = "all_refuted"
+STOP_SOURCES_EXHAUSTED = "sources_exhausted"
+STOP_MAX_STEPS = "max_steps"
+STOP_TOKEN_BUDGET = "token_budget"
+STOP_WALL_TIMEOUT = "wall_timeout"
+STOP_NO_PROGRESS = "no_progress"
+STOP_INVALID_INPUT = "invalid_input"
 
 
 @dataclass(frozen=True)
 class Episode:
-    """一次诊断的结果。trace 每步都带当时的假设集状态，用于复盘与弃权上下文。"""
+    """一次诊断的结果。trace 每步带打分与假设集演化，供复盘与转人工上下文。"""
 
-    status: str  # conclusion / abstain
+    status: str  # conclusion / abstain / reject
+    stop_reason: str  # 明确区分正常弃权与超限/无进展弃权
     reasons: tuple[str, ...]  # 命中的假设 key；超过一条 = 多因
     excluded: tuple[str, ...]  # 被证伪剪掉的
     unknown: tuple[str, ...]  # 还在集合里、但证据没拿到的
     missing: tuple[str, ...]  # 缺哪份证据（gap 说明），转人工直接给它
     trace: tuple[dict, ...]
     evidence: dict[str, dict]  # source -> 证据信封，结论要引用证据行
+    data_issues: tuple[str, ...] = ()  # 拒绝诊断时的数据质量问题清单
+    tokens_used: int = 0
+    elapsed_s: float = 0.0
+
+
+def _is_missing(value: object) -> bool:
+    """value 是否缺失"""
+    if value is None:
+        return True
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _is_valid_timestamp(value: object) -> bool:
+    """合法日期 / 时间判断"""
+    if _is_missing(value) or (isinstance(value, str) and not value.strip()):
+        return False
+    try:
+        ts = pd.Timestamp(value)
+    except (TypeError, ValueError):
+        return False
+    return not pd.isna(ts)
+
+
+def validate_row(row: dict) -> list[str]:
+    """入参字段合法性校验（设计 §4.5）：单号 null / 负金额 / 空时间 → 拒绝诊断。
+
+    允许合法的数据缺口（如 gap_no_items 缺 receivable_cents、gap_no_payment 缺 pay_date），
+    避免把本该进诊断/弃权的残差单误拒。
+    """
+    issues: list[str] = []
+
+    oid = row.get("order_id")
+    if _is_missing(oid) or not isinstance(oid, str) or not oid.strip():
+        issues.append("order_id 缺失或为空")
+
+    if not _is_valid_timestamp(row.get("order_date")):
+        issues.append("order_date 为空或时间格式非法")
+
+    if bool(row.get("has_payment", False)) and not _is_valid_timestamp(row.get("pay_date")):
+        issues.append("has_payment=True 但 pay_date 为空或时间格式非法")
+
+    for time_col in ("pay_date", "entry_date"):
+        val = row.get(time_col)
+        if not _is_missing(val) and not _is_valid_timestamp(val):
+            issues.append(f"{time_col} 时间格式非法: {val!r}")
+
+    for amount_col in ("receivable_cents", "received_cents", "amount_cents"):
+        val = row.get(amount_col)
+        if _is_missing(val):
+            continue
+        if isinstance(val, bool):
+            issues.append(f"{amount_col} 非法布尔值: {val!r}")
+            continue
+        try:
+            cents = int(val)
+        except (TypeError, ValueError):
+            issues.append(f"{amount_col} 非整数: {val!r}")
+            continue
+        if cents < 0:
+            issues.append(f"{amount_col} 为负金额: {cents}")
+
+    return issues
+
+
+def _estimate_tokens(envelope: dict) -> int:
+    """估算单轮证据消耗的 token；若信封已带真实 usage.total_tokens 则优先采用。"""
+    usage = envelope.get("usage")
+    if isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
+        return max(0, usage["total_tokens"])
+    raw = json.dumps(envelope, ensure_ascii=False, default=str)
+    return max(1, len(raw) // 4)
 
 
 def _args_for(source: str, row: dict) -> dict:
@@ -51,14 +139,41 @@ def run_episode(
         params: dict,
         call: Callable[[str, dict], dict],
         max_steps: int | None = None,
+        max_tokens: int | None = None,
+        max_wall_seconds: float | None = None,
+        no_progress_rounds: int | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        token_counter: Callable[[dict], int] = _estimate_tokens,
+        source_selector: Callable[[list[Hypothesis], tuple[str, ...]], str | None] | None = None,
 ) -> Episode:
     """跑一笔单的完整取证循环。
 
-    `call(source, args)` 是唯一的外部依赖，测试里换成假函数即可，不需要真数据快照。
+    外部依赖全部可注入（call / clock / token_counter / source_selector），
+    单测无需 sleep、无需真实数据或 LLM 即可精确覆盖四道刹车与无进展分支。
     """
+    issues = validate_row(row)
+    if issues:
+        return Episode(
+            status=REJECT,
+            stop_reason=STOP_INVALID_INPUT,
+            reasons=(),
+            excluded=(),
+            unknown=tuple(h.key for h in HYPOTHESES),
+            missing=(),
+            trace=(),
+            evidence={},
+            data_issues=tuple(issues),
+        )
+
     costs = source_costs()
-    limit = int(max_steps if max_steps is not None else cfg["max_steps"])
+    step_limit = int(max_steps if max_steps is not None else cfg["max_steps"])
+    token_limit = int(max_tokens if max_tokens is not None else cfg["max_tokens"])
+    wall_limit = float(max_wall_seconds if max_wall_seconds is not None else cfg["max_wall_seconds"])
+    no_progress_limit = int(
+        no_progress_rounds if no_progress_rounds is not None else cfg["no_progress_rounds"]
+    )
     default_availability = float(cfg["default_availability"])
+    selector = source_selector or (lambda ranked, tried: next_source(ranked, tried=tried))
 
     remaining = list(HYPOTHESES)  # 未决假设
     tried: list[str] = []  # 调过的源（按顺序）
@@ -68,10 +183,21 @@ def run_episode(
     excluded: list[str] = []
     missing: list[str] = []
     trace: list[dict] = []
-    status = ABSTAIN
 
-    while len(trace) < limit:
-        ranked = rank(
+    status = ABSTAIN
+    stop_reason = ""
+    tokens_used = 0
+    started_at = clock()
+    last_progress: tuple[str, tuple[str, ...]] | None = None
+    same_progress_streak = 0
+
+    while len(trace) < step_limit:
+        if clock() - started_at > wall_limit:
+            status = ABSTAIN
+            stop_reason = STOP_WALL_TIMEOUT
+            break
+
+        scored = score_all(
             remaining,
             prior_gain=cfg["prior_gain"],
             costs=costs,
@@ -80,11 +206,21 @@ def run_episode(
             reason=row.get("reason"),
             default_availability=default_availability,
         )
+        ranked = [hypothesis for hypothesis, _ in scored]
         source = next_source(ranked, tried=tuple(tried))
         if source is None:
-            break  # 能用的源都试过了，剩下的假设没证据可判 → 弃权
+            if conclusions:
+                status = CONCLUSION
+                stop_reason = STOP_CONCLUDED
+            else:  # 能用的源都试过了，剩下的假设没证据可判 → 弃权
+                status = ABSTAIN
+                stop_reason = STOP_SOURCES_EXHAUSTED
+            break
 
         envelope = call(source, _args_for(source, row))
+        tokens_used += int(token_counter(envelope))
+        elapsed_s = max(0.0, clock() - started_at)
+
         tried.append(source)
         evidence[source] = envelope
 
@@ -110,52 +246,99 @@ def run_episode(
 
         trace.append({
             "step": len(trace) + 1,
+            "scores": {h.key: round(val, 3) for h, val in scored},
             "source": source,
             "verdicts": verdicts,
             "remaining": [h.key for h in remaining],
             "conclusions": list(conclusions),
             "excluded": list(excluded),
+            "tokens_used": tokens_used,
+            "elapsed_s": round(elapsed_s, 4),
         })
 
+        # 无进展判定（设计 §4.4）：连续 N 轮调用同一证据源且结论不变 → 强制弃权
+        progress_sig = (source, tuple(conclusions))
+        if progress_sig == last_progress:
+            same_progress_streak += 1
+        else:
+            last_progress = progress_sig
+            same_progress_streak = 1
+        if same_progress_streak >= no_progress_limit:
+            status = ABSTAIN
+            stop_reason = STOP_NO_PROGRESS
+            break
+
+        # token 预算与墙钟刹车
+        if tokens_used > token_limit:
+            status = ABSTAIN
+            stop_reason = STOP_TOKEN_BUDGET
+            break
+        if elapsed_s > wall_limit:
+            status = ABSTAIN
+            stop_reason = STOP_WALL_TIMEOUT
+            break
+
+        # 正常收口
         if not remaining:
-            status = CONCLUSION if conclusions else ABSTAIN
+            if conclusions:
+                status = CONCLUSION
+                stop_reason = STOP_CONCLUDED
+            else:
+                status = ABSTAIN
+                stop_reason = STOP_ALL_REFUTED
             break
         # 有结论、且剩下的假设都只能靠已试过的源判 → 收口（否则会把源全跑一遍）
         if conclusions and all(h.source in tried for h in remaining):
             status = CONCLUSION
+            stop_reason = STOP_CONCLUDED
             break
+
+        if not stop_reason:
+            status = ABSTAIN
+            stop_reason = STOP_MAX_STEPS
 
     return Episode(
         status=status,
+        stop_reason=stop_reason,
         reasons=tuple(conclusions),
         excluded=tuple(excluded),
         unknown=tuple(h.key for h in remaining),
         missing=tuple(missing),
         trace=tuple(trace),
         evidence=evidence,
+        tokens_used=tokens_used,
+        elapsed_s=round(max(0.0, clock() - started_at), 4),
     )
 
 
 def render(episode: Episode) -> str:
-    """把 trace 摊成人能读的多行文本：每轮一行选择 + 一行剩余假设集。"""
+    """把 trace 摊成人能读的多行文本：每轮展示 打分 → 取证 → 判定 → 剪枝 → 出口。"""
     lines: list[str] = []
     for step in episode.trace:
+        scores = "，".join(f"{k}={v}" for k, v in step.get("scores", {}).items())
         verdicts = "，".join(f"{key}={value}" for key, value in step["verdicts"].items()) or "（无同源假设）"
         lines.append(f"第 {step['step']} 轮：{step['source']} → {verdicts}")
+        if scores:
+            lines.append(f"    打分：{scores}")
         lines.append(f"    剩余 {len(step['remaining'])}：{', '.join(step['remaining']) or '空'}")
         lines.append(f"    已排除：{', '.join(step['excluded']) or '无'}")
 
     if episode.status == CONCLUSION:
-        lines.append(f"结论：{' + '.join(episode.reasons)}")
+        lines.append(f"结论：{' + '.join(episode.reasons)}（→ L3）")
         lines.append(f"证据源：{', '.join(episode.evidence)}")
+    elif episode.status == REJECT:
+        lines.append(f"拒绝诊断（→ 数据质量队列，原因：{episode.stop_reason}）：{'; '.join(episode.data_issues)}")
     else:
-        lines.append(f"弃权：已排除 {', '.join(episode.excluded) or '无'}；已证实 {', '.join(episode.reasons) or '无'}")
+        lines.append(
+            f"弃权（→ 人工，原因：{episode.stop_reason}）："
+            f"已排除 {', '.join(episode.excluded) or '无'}；已证实 {', '.join(episode.reasons) or '无'}"
+        )
         lines.append(f"缺证据：{'; '.join(episode.missing) or '无'}")
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """对一笔残差单跑一遍循环，打印每轮状态（判断'能不能收敛'用它，不用写脚本）。"""
+    """对一笔残差单跑一遍循环，打印每轮假设集演化（demo 与手工排障入口）。"""
     parser = argparse.ArgumentParser(description="诊断循环：单笔残差单跑一遍")
     parser.add_argument("--order-id", required=True)
     parser.add_argument("--data", type=Path, default=Path("data/injected"))
@@ -184,7 +367,11 @@ def main(argv: list[str] | None = None) -> int:
         call=lambda name, payload: call_tool(TOOLS[name], sources, payload),
     )
     print(render(episode))
-    return 0 if episode.status == CONCLUSION else 2
+    if episode.status == CONCLUSION:
+        return 0
+    if episode.status == REJECT:
+        return 3
+    return 2
 
 
 if __name__ == "__main__":

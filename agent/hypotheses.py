@@ -129,7 +129,11 @@ def judge_installment_fee(evidence: dict, ctx: dict) -> Verdict:
 
 
 def judge_refund_not_posted(evidence: dict, ctx: dict) -> Verdict:
-    """退款未回写：有退款记录，但凭证金额仍等于实收（一分没冲）。"""
+    """退款未回写：有退款记录，但凭证金额仍等于实收（一分没冲）。
+
+    D32 起支付账把退款记成负数行，received_cents 已扣掉退款，未冲正表现为 amount == received + refunded；
+    同时兼容单测里支付账未扣退款的旧口径（amount == received == receivable）。
+    """
     data = _payload(evidence)
     if data is None:
         return UNKNOWN
@@ -137,12 +141,17 @@ def judge_refund_not_posted(evidence: dict, ctx: dict) -> Verdict:
     refunded = _cents(data.get("total_refund_cents"))
     amount = _cents(ctx["row"].get("amount_cents"))
     received = _cents(ctx["row"].get("received_cents"))
+    receivable = _cents(ctx["row"].get("receivable_cents"))
     if refunded is None or amount is None or received is None:
         return UNKNOWN
 
     if refunded <= 0:
         return REFUTE  # 没有退款记录，这条假设直接被否
-    return SUPPORT if amount == received else REFUTE
+    if amount == received + refunded:
+        return SUPPORT
+    if receivable is not None and amount == received == receivable:
+        return SUPPORT
+    return REFUTE
 
 
 def judge_duplicate_charge(evidence: dict, ctx: dict) -> Verdict:

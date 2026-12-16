@@ -11,6 +11,7 @@ from agent.scoring import (
     next_source,
     rank,
     score,
+    score_all,
     source_costs,
     source_order,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "next_source",
     "rank",
     "score",
+    "score_all",
     "source_costs",
     "source_order",
 ]

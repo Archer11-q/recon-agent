@@ -71,20 +71,19 @@ def score(
     return float(prior_gain) * float(availability) / float(cost_rank)
 
 
-def rank(
-        hypotheses: tuple[Hypothesis, ...] | list[Hypothesis],  # 待排序的假设集合
+def score_all(
+        hypotheses: tuple[Hypothesis, ...] | list[Hypothesis],
         *,
-        prior_gain: dict[str, float],  # 假设key -> 先验收益
-        costs: dict[str, int],  # 证据源 -> 成本数值
-        availability: dict[str, float] | None = None,  # 证据源 -> 可得性
-        boost: dict[str, dict[str, float]] | None = None,  # 归因桶 -> {假设 key：倍率}
-        reason: str | None = None,  # 决定从 boost 里取哪一段
-        default_availability: float = 1.0,  # `availability` 里没给该源时用
-) -> list[Hypothesis]:
-    """按分数降序排；同分按 key 字典序，保证同一输入永远同一顺序（可复现）。
+        prior_gain: dict[str, float],
+        costs: dict[str, int],
+        availability: dict[str, float] | None = None,
+        boost: dict[str, dict[str, float]] | None = None,
+        reason: str | None = None,
+        default_availability: float = 1.0,
+) -> list[tuple[Hypothesis, float]]:
+    """按分数降序返回 (假设, 分数)，同分按 key 字典序保证可复现。
 
-    availability 按**证据源**给（gap 是源级的，不是假设级的）。
-    boost 按残差归因桶给（residual.reason → {假设 key: 倍率}），没有桶就全 1.0。
+    供循环写入 trace（打印每轮打分演化），避免在 loop.py 里重复一遍打分公式。
     """
     availability = availability or {}
     matched_boost = (boost or {}).get(reason or "", {})
@@ -102,7 +101,32 @@ def rank(
         scored.append((value, hypothesis.key, hypothesis))
 
     scored.sort(key=lambda item: (-item[0], item[1]))  # 分数不同降序；相同按字典序升序
-    return [hypothesis for _, _, hypothesis in scored]
+    return [(hypothesis, value) for value, _, hypothesis in scored]
+
+
+def rank(
+        hypotheses: tuple[Hypothesis, ...] | list[Hypothesis],
+        *,
+        prior_gain: dict[str, float],
+        costs: dict[str, int],
+        availability: dict[str, float] | None = None,
+        boost: dict[str, dict[str, float]] | None = None,
+        reason: str | None = None,
+        default_availability: float = 1.0,
+) -> list[Hypothesis]:
+    """按分数降序排；同分按 key 字典序，保证同一输入永远同一顺序（可复现）。"""
+    return [
+        hypothesis
+        for hypothesis, _ in score_all(
+            hypotheses,
+            prior_gain=prior_gain,
+            costs=costs,
+            availability=availability,
+            boost=boost,
+            reason=reason,
+            default_availability=default_availability,
+        )
+    ]
 
 
 def next_source(ranked: list[Hypothesis], *, tried: tuple[str, ...] = ()) -> str | None:

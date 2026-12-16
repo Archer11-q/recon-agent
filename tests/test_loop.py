@@ -5,7 +5,19 @@
 
 from __future__ import annotations
 
-from agent.loop import ABSTAIN, CONCLUSION, render, run_episode
+from agent.loop import (
+    ABSTAIN,
+    CONCLUSION,
+    REJECT,
+    STOP_ALL_REFUTED,
+    STOP_INVALID_INPUT,
+    STOP_MAX_STEPS,
+    STOP_NO_PROGRESS,
+    STOP_TOKEN_BUDGET,
+    STOP_WALL_TIMEOUT,
+    render,
+    run_episode,
+)
 from agent.scoring import build_params, load_config
 
 CFG = load_config()
@@ -175,3 +187,78 @@ def test_render_prints_state_per_round() -> None:
     assert "第 1 轮：get_payments" in text
     assert "剩余" in text and "已排除" in text
     assert "结论：cross_day" in text
+
+
+def test_token_budget_brake_abstains() -> None:
+    """token 超预算：立刻刹车弃权，stop_reason 可与正常弃权区分。"""
+    episode = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        max_tokens=10,
+        token_counter=lambda _env: 20,
+        call=make_call(get_payments=payments((1, 3871))),
+    )
+    assert episode.status == ABSTAIN
+    assert episode.stop_reason == STOP_TOKEN_BUDGET
+    assert len(episode.trace) == 1
+    assert episode.tokens_used == 20
+
+
+def test_wall_timeout_brake_abstains() -> None:
+    """墙钟超时：用假时钟推进超过阈值，触发 wall_timeout 弃权。"""
+    ticks = iter([0.0, 0.0, 31.0, 31.0])
+    episode = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        max_wall_seconds=30.0,
+        clock=lambda: next(ticks),
+        call=make_call(get_payments=payments((1, 3871))),
+    )
+    assert episode.status == ABSTAIN
+    assert episode.stop_reason == STOP_WALL_TIMEOUT
+    assert len(episode.trace) == 1
+
+
+def test_invalid_row_rejects_without_calling_tools() -> None:
+    """字段非法（单号 null / 负金额 / 空时间）→ 拒绝诊断，且绝不调证据源。"""
+    called: list[str] = []
+    bad_row = {
+        **CROSS_DAY_ROW,
+        "order_id": None,
+        "order_date": "",
+        "received_cents": -100,
+    }
+    episode = run_episode(
+        bad_row,
+        cfg=CFG,
+        params=PARAMS,
+        call=lambda src, _args: called.append(src) or GAP,
+    )
+    assert episode.status == REJECT
+    assert episode.stop_reason == STOP_INVALID_INPUT
+    assert not called
+    assert len(episode.data_issues) >= 3
+    assert "拒绝诊断" in render(episode)
+
+
+def test_stop_reason_distinguishes_normal_vs_brake_abstain() -> None:
+    """正常全否弃权与步数超限弃权的 stop_reason 必须可区分，且 render 会打印原因。"""
+    normal = run_episode(
+        CLEAN_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0)),
+    )
+    capped = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        max_steps=1,
+        call=make_call(get_payments=payments((1, 3871))),
+    )
+    assert normal.stop_reason == STOP_ALL_REFUTED
+    assert capped.stop_reason == STOP_MAX_STEPS
+    assert STOP_ALL_REFUTED in render(normal)
+    assert STOP_MAX_STEPS in render(capped)
