@@ -157,3 +157,15 @@
 - 弃权必带三样：已排除项、已证实项（超步数时的当前进度）、缺哪份证据（gap 原文）
 - 坑：`agent/__init__.py` 里 import `agent.loop` 会让 `python -m agent.loop` 触发 runpy 二次导入告警
 - 遗留：只有步数刹车落地，token / 墙钟 / 无进展 / 字段非法→拒绝 四道在 D36 接
+
+## D36 · 诊断循环③（终止条件四选一 + 四道刹车 + 6 类集成测试）
+
+- 命令：`pytest -q` → **111 passed**（+4 `test_loop.py`、+7 `test_integration.py`）；`python -m agent.loop --order-id dc839b5e01c6cbfab1c06a366e70e9e6 --data data/injected`
+- 三级出口与终止原因落地：`CONCLUSION`（`concluded` → L3）/ `ABSTAIN`（`all_refuted` / `sources_exhausted` / `max_steps` / `token_budget` / `wall_timeout` / `no_progress` → 人工）/ `REJECT`（`invalid_input` → 数据质量队列，`validate_row()` 在进入循环前拦截单号空、时间空/非法、负金额，不调任何证据源）
+- 四道刹车阈值统一进 `configs/agent.yaml`：`max_steps: 6`、`max_tokens: 8000`、`max_wall_seconds: 30.0`、`no_progress_rounds: 2`；`run_episode()` 支持注入 `clock` / `token_counter` / `source_selector`，单测零 `sleep` 可确定性覆盖
+- `render()` 与 `trace` 升级：通过 `scoring.score_all()` 每轮记录并打印打分、剩余/已排除假设、token 与耗时，出口显式打印 `stop_reason` 与去向，正常弃权与超限弃权不再混淆
+- 判据对照：6 类主线假设端到端集成测试（真 `data/injected/` + 真工具层 + 真循环）+ 1 条 CLI 演化打印烟测，共 7 条全绿
+- 踩过的坑：
+  1. **退款未回写口径不一致**：D32 起支付账把退款记成负数行，`payments.received_cents` 已扣掉退款，未冲正表现为 `amount == received + refunded`；旧判定只查 `amount == received` 导致真实注入的 100 条 `refund_not_posted` 0/100 命中。已修复 `judge_refund_not_posted()` 兼容新旧口径（真实注入 100/100 命中）
+  2. **分期手续费注入样本**：`inject_installment_fee` 只改 `gl_ledger.fee_cents` 与 `amount_cents`，未改 `payment_lines.installments`，100 条样本中仅 50 条原单自带 `installments > 1`；集成测试先挑带分期的注入单验证，W7 评估 recall 时需同步关注
+  3. **无进展刹车在当前离线路径不触发**：默认 `next_source(ranked, tried=tried)` 已对源去重，该刹车当前作为防御护栏预埋，待 W6 接入 LLM 自主选源后真正拦截重复重试
