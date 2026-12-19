@@ -17,7 +17,7 @@ from typing import Callable
 
 import pandas as pd
 
-from agent.hypotheses import HYPOTHESES, REFUTE, SUPPORT
+from agent.hypotheses import HYPOTHESES, HYPOTHESIS_BY_KEY, REFUTE, SUPPORT, Hypothesis
 from agent.scoring import build_params, load_config, next_source, score_all, source_costs
 from tools import TOOLS, EvidenceSources, call_tool
 
@@ -52,6 +52,47 @@ class Episode:
     data_issues: tuple[str, ...] = ()  # 拒绝诊断时的数据质量问题清单
     tokens_used: int = 0
     elapsed_s: float = 0.0
+
+    def handoff_context(self) -> dict:
+        """组装转人工上下文（设计 §4.5）：已排除假设 + 已取证据 + 缺哪份证据 + 建议查什么。
+
+        让人工接手时不用从头查三账；弃权是正常业务出口，不是错误。
+        """
+        suggested: list[str] = []
+        if self.missing:
+            suggested.append(f"补齐缺失证据源：{'; '.join(self.missing)}")
+
+        # 若因步数/token/墙钟提前刹车，把未决假设对应的未查源直接指给人工
+        untried_sources = sorted({
+            HYPOTHESIS_BY_KEY[key].source
+            for key in self.unknown
+            if key in HYPOTHESIS_BY_KEY and HYPOTHESIS_BY_KEY[key].source not in self.evidence
+        })
+        if untried_sources:
+            suggested.append(f"继续核查未调用证据源：{', '.join(untried_sources)}")
+
+        if self.stop_reason == STOP_ALL_REFUTED:
+            suggested.append("6 类已知假设已全部排除，建议排查长尾/未建模差异（如精度截断、汇兑尾差、部分退款）")
+        elif self.stop_reason == STOP_NO_PROGRESS:
+            suggested.append("循环连续无进展，建议人工复核重复调用的证据源与原始账目")
+
+        return {
+            "status": self.status,
+            "stop_reason": self.stop_reason,
+            "excluded": [
+                {"key": key, "name": HYPOTHESIS_BY_KEY[key].name}
+                for key in self.excluded
+                if key in HYPOTHESIS_BY_KEY
+            ],
+            "confirmed_so_far": list(self.reasons),
+            "unknown": list(self.unknown),
+            "collected_evidence": {
+                source: {"status": env.get("status"), "data": env.get("data")}
+                for source, env in self.evidence.items()
+            },
+            "missing_evidence": list(self.missing),
+            "suggested_checks": suggested,
+        }
 
 
 def _is_missing(value: object) -> bool:
@@ -207,7 +248,7 @@ def run_episode(
             default_availability=default_availability,
         )
         ranked = [hypothesis for hypothesis, _ in scored]
-        source = next_source(ranked, tried=tuple(tried))
+        source = selector(ranked, tuple(tried))
         if source is None:
             if conclusions:
                 status = CONCLUSION
@@ -293,9 +334,9 @@ def run_episode(
             stop_reason = STOP_CONCLUDED
             break
 
-        if not stop_reason:
-            status = ABSTAIN
-            stop_reason = STOP_MAX_STEPS
+    if not stop_reason:
+        status = ABSTAIN
+        stop_reason = STOP_MAX_STEPS
 
     return Episode(
         status=status,
@@ -329,11 +370,17 @@ def render(episode: Episode) -> str:
     elif episode.status == REJECT:
         lines.append(f"拒绝诊断（→ 数据质量队列，原因：{episode.stop_reason}）：{'; '.join(episode.data_issues)}")
     else:
+        ctx = episode.handoff_context()
+        collected = ", ".join(
+            f"{src}({info['status']})" for src, info in ctx["collected_evidence"].items()
+        ) or "无"
         lines.append(
             f"弃权（→ 人工，原因：{episode.stop_reason}）："
             f"已排除 {', '.join(episode.excluded) or '无'}；已证实 {', '.join(episode.reasons) or '无'}"
         )
+        lines.append(f"已取证据：{collected}")
         lines.append(f"缺证据：{'; '.join(episode.missing) or '无'}")
+        lines.append(f"建议查：{'；'.join(ctx['suggested_checks']) or '人工复核三账原始记录'}")
     return "\n".join(lines)
 
 

@@ -13,6 +13,7 @@ from agent.loop import (
     STOP_INVALID_INPUT,
     STOP_MAX_STEPS,
     STOP_NO_PROGRESS,
+    STOP_SOURCES_EXHAUSTED,
     STOP_TOKEN_BUDGET,
     STOP_WALL_TIMEOUT,
     render,
@@ -262,3 +263,80 @@ def test_stop_reason_distinguishes_normal_vs_brake_abstain() -> None:
     assert capped.stop_reason == STOP_MAX_STEPS
     assert STOP_ALL_REFUTED in render(normal)
     assert STOP_MAX_STEPS in render(capped)
+
+
+def test_no_progress_brake_abstains() -> None:
+    """无进展判定：连续 2 轮调用同一源且结论不变 → 强制弃权，携带转人工上下文。"""
+    episode = run_episode(
+        CLEAN_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        # 模拟接 LLM 后模型遇到 gap 仍执意重试同一证据源
+        source_selector=lambda _ranked, _tried: "get_refunds",
+        call=make_call(),
+    )
+    assert episode.status == ABSTAIN
+    assert episode.stop_reason == STOP_NO_PROGRESS
+    assert len(episode.trace) == 2
+    ctx = episode.handoff_context()
+    assert ctx["missing_evidence"]
+    assert any("无进展" in tip for tip in ctx["suggested_checks"])
+
+
+def test_abstain_context_all_sources_gap() -> None:
+    """必弃权场景①（证据永远缺口）：正确弃权且缺口列表、已取证据、建议核查齐全。"""
+    episode = run_episode(CROSS_DAY_ROW, cfg=CFG, params=PARAMS, call=make_call())
+    ctx = episode.handoff_context()
+
+    assert episode.status == ABSTAIN
+    assert episode.stop_reason == STOP_SOURCES_EXHAUSTED
+    assert len(ctx["missing_evidence"]) == 3
+    assert set(ctx["collected_evidence"]) == {"get_payments", "get_order", "get_refunds"}
+    assert all(info["status"] == "gap" for info in ctx["collected_evidence"].values())
+    assert any("补齐缺失证据源" in tip for tip in ctx["suggested_checks"])
+    assert "建议查：" in render(episode)
+
+
+def test_abstain_context_all_hypotheses_refuted() -> None:
+    """必弃权场景②（假设全否）：6 类已排除项、已取证据、长尾排查建议齐全。"""
+    episode = run_episode(
+        CLEAN_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0)),
+    )
+    ctx = episode.handoff_context()
+
+    assert episode.status == ABSTAIN
+    assert episode.stop_reason == STOP_ALL_REFUTED
+    assert len(ctx["excluded"]) == 6
+    assert set(ctx["collected_evidence"]) == {"get_payments", "get_order", "get_refunds"}
+    assert ctx["missing_evidence"] == []
+    assert any("长尾" in tip for tip in ctx["suggested_checks"])
+
+
+def test_abstain_context_max_steps_exhausted() -> None:
+    """必弃权场景③（步数耗尽）：带当前已证实进度、已排除项、已取证据与剩余未查源建议。"""
+    episode = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        max_steps=1,
+        call=make_call(get_payments=payments((1, 3871))),
+    )
+    ctx = episode.handoff_context()
+
+    assert episode.status == ABSTAIN
+    assert episode.stop_reason == STOP_MAX_STEPS
+    assert ctx["confirmed_so_far"] == ["cross_day"]
+    assert {item["key"] for item in ctx["excluded"]} == {
+        "combo_payment", "installment_fee", "duplicate_charge",
+    }
+    assert "get_payments" in ctx["collected_evidence"]
+    assert any("get_order" in tip and "get_refunds" in tip for tip in ctx["suggested_checks"])
+
+
+def test_abstain_is_normal_status_not_failure() -> None:
+    """状态机口径：弃权是三级正常出口之一，不等于 failed/error。"""
+    assert ABSTAIN == "abstain"
+    assert len({CONCLUSION, ABSTAIN, REJECT}) == 3

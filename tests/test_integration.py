@@ -11,7 +11,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from agent.loop import CONCLUSION, STOP_CONCLUDED, main, run_episode
+from agent.hypotheses import HYPOTHESIS_BY_KEY
+from agent.loop import ABSTAIN, CONCLUSION, REJECT, STOP_CONCLUDED, main, run_episode
 from agent.scoring import build_params, load_config
 from tools import TOOLS, EvidenceSources, call_tool
 
@@ -23,6 +24,12 @@ MAIN_TYPES = (
     "refund_not_posted",
     "duplicate_charge",
     "order_void",
+)
+# 3 类 holdout 差异（设计 §5.5）：绝不进假设集，但底层证据源能查到真实数据
+HOLDOUT_TYPES = (
+    "precision_truncation",
+    "fx_rounding",
+    "partial_refund",
 )
 
 
@@ -109,3 +116,45 @@ def test_cli_demo_prints_evolution(injected_env: dict, capsys: pytest.CaptureFix
     assert "打分：" in out
     assert "剩余" in out and "已排除" in out
     assert "结论：cross_day" in out
+
+
+def test_holdout_types_not_in_hypotheses() -> None:
+    """开放世界前提：3 类 holdout 不得出现在已知假设集里，防止泄露答案。"""
+    for holdout_type in HOLDOUT_TYPES:
+        assert holdout_type not in HYPOTHESIS_BY_KEY
+
+
+@pytest.mark.parametrize("holdout_type", HOLDOUT_TYPES)
+def test_holdout_samples_retrievable_and_safe(injected_env: dict, holdout_type: str) -> None:
+    """holdout 预埋校验：证据源查得到真实数据，循环安全跑完且弃权时转人工上下文完整。"""
+    candidates = [
+        item["order_id"]
+        for item in injected_env["manifest"]
+        if item.get("is_holdout") and item.get("type") == holdout_type
+    ]
+    assert candidates, f"manifest 中找不到 holdout 类型 {holdout_type}"
+    oid = candidates[0]
+
+    sources: EvidenceSources = injected_env["sources"]
+    # 证据源必须能查到真实订单与支付数据（partial_refund 还能查到退款记录）
+    assert call_tool(TOOLS["get_order"], sources, {"order_id": oid})["status"] == "ok"
+    assert call_tool(TOOLS["get_payments"], sources, {"order_id": oid})["status"] == "ok"
+    if holdout_type == "partial_refund":
+        assert call_tool(TOOLS["get_refunds"], sources, {"order_id": oid})["status"] == "ok"
+
+    residual: pd.DataFrame = injected_env["residual"]
+    row = residual.loc[residual["order_id"] == oid].iloc[0].to_dict()
+    episode = run_episode(
+        row,
+        cfg=injected_env["cfg"],
+        params=injected_env["params"],
+        call=lambda name, payload: call_tool(TOOLS[name], sources, payload),
+    )
+
+    assert episode.status in (ABSTAIN, CONCLUSION)
+    assert episode.status != REJECT
+    if episode.status == ABSTAIN:
+        ctx = episode.handoff_context()
+        assert ctx["excluded"]
+        assert ctx["collected_evidence"]
+        assert ctx["suggested_checks"]
