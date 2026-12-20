@@ -36,8 +36,8 @@
 | `tools/registry.py` | 工具元数据（成本等级）+ 参数校验的唯一调用边界 |
 | `agent/hypotheses.py` | 6 类假设的可执行判定条件（support / refute / unknown） |
 | `agent/scoring.py` | 取证排序：`score_all` / `rank`（先验增益 × 可得性 / 成本等级） |
-| `agent/loop.py` | 诊断循环：一次一源取证 → 判定 → 剪枝、三级出口与四道刹车，含单笔 CLI |
-| `tests/test_integration.py` | 6 类主线假设端到端集成测试（真注入快照 + 真工具层 + CLI 烟测） |
+| `agent/loop.py` | 诊断循环：一次一源取证 → 判定 → 剪枝、三级出口、四道刹车与转人工上下文，含单笔 CLI |
+| `tests/test_integration.py` | 6 类主线端到端集成测试 + 3 类 holdout 开放世界预埋校验 + CLI 烟测 |
 
 ## 数据流
 
@@ -53,7 +53,7 @@
 | `docs/data_profile.md`、`build_check.md`、`prematch_grid.md`、`false_match_audit.md` | 脚本生成 | 是 |
 | `docs/DESIGN.md` | 冻结基线 | 是 |
 
-## 当前进度（截至 D36）
+## 当前进度（截至 D37）
 
 - 已完成：数据轨（三账构造 / 自检 / 预匹配 / 参数网格 / 假对平抽查 / 注入 6+3+复合 / 清单校验）、
   一键脚本、设计基线入库。
@@ -65,7 +65,9 @@
 - 已完成（D35）：**诊断循环②** —— 单笔残差单 3 轮内收敛，多因结论、弃权上下文齐全。
 - 已完成（D36）：**诊断循环③** —— 终止条件四选一、三级出口（`conclusion` / `abstain` / `reject`）、
   四道刹车（步数 6 / token 8k / 墙钟 30s / 无进展 2 轮）与 6 类主线端到端集成测试（`111 passed`）。
-- 未开始：循环收口与 holdout 预埋（D37–D39）、动作层、评测框架。
+- 已完成（D37）：**循环收口①** —— `Episode.handoff_context()` 转人工上下文、3 类必弃权场景与无进展刹车验证、
+  3 类 holdout 开放世界预埋校验（`120 passed`）。
+- 未开始：多因收敛与 recall / holdout 初测（D38–D39）、动作层、评测框架。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

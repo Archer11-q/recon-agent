@@ -169,3 +169,13 @@
   1. **退款未回写口径不一致**：D32 起支付账把退款记成负数行，`payments.received_cents` 已扣掉退款，未冲正表现为 `amount == received + refunded`；旧判定只查 `amount == received` 导致真实注入的 100 条 `refund_not_posted` 0/100 命中。已修复 `judge_refund_not_posted()` 兼容新旧口径（真实注入 100/100 命中）
   2. **分期手续费注入样本**：`inject_installment_fee` 只改 `gl_ledger.fee_cents` 与 `amount_cents`，未改 `payment_lines.installments`，100 条样本中仅 50 条原单自带 `installments > 1`；集成测试先挑带分期的注入单验证，W7 评估 recall 时需同步关注
   3. **无进展刹车在当前离线路径不触发**：默认 `next_source(ranked, tried=tried)` 已对源去重，该刹车当前作为防御护栏预埋，待 W6 接入 LLM 自主选源后真正拦截重复重试
+
+## D37 · 循环收口①（转人工上下文 + 3 类必弃权验证 + holdout 预埋）
+
+- 命令：`pytest -q` → **120 passed**（+5 `test_loop.py`、+4 `test_integration.py`）
+- 转人工上下文结构化：`Episode.handoff_context()` 产出 `status` / `stop_reason` / `excluded`（带中文假设名）/ `confirmed_so_far` / `unknown` / `collected_evidence` / `missing_evidence` / `suggested_checks`；`render()` 弃权分支同步输出「已取证据」与「建议查」，对齐设计 §4.5
+- 判据对照：3 个必弃权场景（证据永远缺口 `sources_exhausted` / 假设全否 `all_refuted` / 步数耗尽 `max_steps`）+ `no_progress` 无进展刹车 + 状态机枚举校验（`abstain` 为正常出口 ≠ `failed`）全部通过
+- holdout 开放世界预埋：断言 `precision_truncation` / `fx_rounding` / `partial_refund` 均不在 `HYPOTHESIS_BY_KEY`（不泄露答案），同时在 `data/injected/` 中证据源均可查到真实数据且循环安全收口（弃权时上下文完整）；其中 `precision_truncation` 偶发落入 `installment_fee` 费率区间，留待 D39 开放世界评测如实记录
+- 踩过的坑：
+  1. `agent/loop.py` 里 `if not stop_reason:` 曾误缩进在 `while` 循环内，已移到循环外，确保步数耗尽分支语义准确
+  2. `run_episode()` 已构造 `selector` 但循环体内仍调用旧 `next_source`，导致注入 `source_selector` 测无进展刹车时未生效；改为 `selector(ranked, tuple(tried))` 后解决
