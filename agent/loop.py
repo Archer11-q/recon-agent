@@ -258,7 +258,8 @@ def run_episode(
                 stop_reason = STOP_SOURCES_EXHAUSTED
             break
 
-        envelope = call(source, _args_for(source, row))
+        call_args = _args_for(source, row)
+        envelope = call(source, call_args)
         tokens_used += int(token_counter(envelope))
         elapsed_s = max(0.0, clock() - started_at)
 
@@ -267,11 +268,17 @@ def run_episode(
 
         # 一次取证，喂给它服务的那几条假设（而不是只判排第一的那条）
         verdicts: dict[str, str] = {}  # key -> Verdict
+        basis: dict[str, dict] = {}  # key -> 判定依据（字段 + 规则），供 JSONL trace 事后重放
         for hypothesis in list(remaining):
             if hypothesis.source != source:
                 continue
             verdict = hypothesis.judge(envelope, {"row": row, "params": params})
             verdicts[hypothesis.key] = verdict
+            basis[hypothesis.key] = {
+                "verdict": verdict,
+                "fields": list(hypothesis.fields),
+                "rule": hypothesis.describe,
+            }
             if verdict == SUPPORT:
                 conclusions.append(hypothesis.key)
                 remaining.remove(hypothesis)
@@ -289,7 +296,10 @@ def run_episode(
             "step": len(trace) + 1,
             "scores": {h.key: round(val, 3) for h, val in scored},
             "source": source,
+            "args": call_args,
+            "tool_status": envelope.get("status", "unknown"),
             "verdicts": verdicts,
+            "basis": basis,
             "remaining": [h.key for h in remaining],
             "conclusions": list(conclusions),
             "excluded": list(excluded),
