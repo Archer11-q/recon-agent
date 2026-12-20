@@ -37,8 +37,11 @@
 | `agent/hypotheses.py` | 6 类假设的可执行判定条件（support / refute / unknown） |
 | `agent/scoring.py` | 取证排序：`score_all` / `rank`（先验增益 × 可得性 / 成本等级） |
 | `agent/loop.py` | 诊断循环：一次一源取证 → 判定 → 剪枝、三级出口、四道刹车与转人工上下文，含单笔 CLI |
+| `agent/trace.py` | 本地 JSONL trace：`run`/`step`/`tool_call` 三层 span、必填标签、脱敏、过滤与事后重放 |
+| `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace、holdout 60 条初测、按标签重放 |
 | `agent/eval_d38.py` | D38 初测 CLI：单因 6 类 recall/exact 与双因复合 set F1，结果落盘 `data/d38_recall_stats.json` |
 | `tests/test_integration.py` | 6 类主线 + 双因复合端到端集成测试 + 3 类 holdout 开放世界预埋校验 + CLI 烟测 |
+| `tests/test_trace.py` | JSONL trace 读写、标签过滤、脱敏、重放与 holdout 统计单测 |
 
 ## 数据流
 
@@ -70,7 +73,9 @@
   3 类 holdout 开放世界预埋校验（`120 passed`）。
 - 已完成（D38）：**循环收口②** —— 单因 6 类 recall 初测 **90.83%**（exact 90.17%，远超 ≥50% 判据）、
   双因复合 60 条 avg set F1 **0.6028**、`EvidenceSources` 可选缓存（`122 passed`）。
-- 未开始：holdout 检出率初测与 JSONL trace 雏形（D39）、动作层、评测框架。
+- 已完成（D39）：**holdout 初测 + JSONL trace** —— 3 类 holdout 60 条检出率 **100.0%**、弃权率 **91.67%**，
+  本地 JSONL trace 三层 span + 标签过滤 + 事后重放（`128 passed`）。
+- 未开始：动作层（D40–D41）、评测框架。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

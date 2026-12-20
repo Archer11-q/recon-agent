@@ -194,3 +194,16 @@
 - 口径分离验证：单因用 exact match、多因用 set F1，避免双因“2 中 1”直接归零；双因 exact 明显低于单因主因是条件互相掩盖（如 `cross_day` 要求 `amount == received` 被叠加的金额类差异破坏），符合设计 §4.6 / §7 复合故障分层预期
 - 工程优化：`EvidenceSources` 增加可选 `cache: bool = False`（默认关闭，不破坏“拔表返 gap”语义），批量评测开启后 660 笔耗时从 ~32s 降至 ~2s
 - 坑：复合单的真值分量在 `manifest.jsonl` 的 `params.components`（而非 `expected_reasons`，后者存的是预匹配归因桶）
+
+## D39 · holdout 检出率初测 + 本地 JSONL trace 雏形
+
+- 命令：`python -m agent.run --holdout --per-type 20 --seed 42 --trace data/holdout_traces.jsonl --out data/d39_holdout_stats.json`；`pytest -q` → **128 passed**（+6 `test_trace.py`）
+- **holdout 60 条初测（3 类 × 20 条，seed=42，来源 `data/d39_holdout_stats.json`）**：
+  - **总体检出率**：**60/60（100.0%）**；**总体弃权率**：**55/60（91.67%）**；误判 5 条，拒绝 0 条
+  - `precision_truncation`：检出 20/20（100.0%）/ 弃权 15/20（75.0%）/ 误判 5（全部误套 `installment_fee`，因截断角分偶发落在 0.5%–6% 区间且原单自带分期）
+  - `fx_rounding`：检出 20/20（100.0%）/ 弃权 20/20（100.0%）/ 误判 0
+  - `partial_refund`：检出 20/20（100.0%）/ 弃权 20/20（100.0%）/ 误判 0
+- **本地 JSONL trace 雏形（设计 §8.2 / §8.3）**：
+  - `agent/loop.py` 每步 `trace` 补齐工具入参 `args`、返回状态 `tool_status` 与判定依据 `basis`（`verdict` + `fields` + `rule`）
+  - 新增 `agent/trace.py`：展开 `run` / `step` / `tool_call` 三层 span，自动打 `gap` / `abstain` / `degraded` / `retry` 标签，`customer_id` 脱敏为 SHA-256 前 8 位，支持 `filter_runs_by_tag()` 与 `replay_run()` 事后重放
+  - 新增 `agent/run.py`：统一 CLI 支持单笔 `--trace`、批量 `--holdout` 与 `--replay <jsonl> --tag abstain` 秒级定位重放
