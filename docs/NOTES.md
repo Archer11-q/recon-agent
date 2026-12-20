@@ -179,3 +179,18 @@
 - 踩过的坑：
   1. `agent/loop.py` 里 `if not stop_reason:` 曾误缩进在 `while` 循环内，已移到循环外，确保步数耗尽分支语义准确
   2. `run_episode()` 已构造 `selector` 但循环体内仍调用旧 `next_source`，导致注入 `source_selector` 测无进展刹车时未生效；改为 `selector(ranked, tuple(tried))` 后解决
+
+## D38 · 循环收口②（多因收敛 + 双因复合初测 + 单因 6 类 recall 初测）
+
+- 命令：`python -m agent.eval_d38 --data data/injected --compound-sample 0` → `data/d38_recall_stats.json`；`pytest -q` → **122 passed**（+2 `test_integration.py`）
+- **单因 6 类初测（600 条，来源 `data/d38_recall_stats.json`）**：总体 **recall = 545/600（90.83%）**、**exact match = 541/600（90.17%）**，高于 W4 ≥50% 判据，**不触发 R3**：
+  - `combo_payment`：recall 100/100（100.0%）/ exact 100
+  - `cross_day`：recall 100/100（100.0%）/ exact 98（2 笔原单自带多行支付叠加命中 `combo_payment`）
+  - `duplicate_charge`：recall 95/100（95.0%）/ exact 95 / abstain 5
+  - `installment_fee`：recall 50/100（50.0%）/ exact 50 / abstain 48 / wrong 2（原注入器未改支付期数）
+  - `order_void`：recall 100/100（100.0%）/ exact 98
+  - `refund_not_posted`：recall 100/100（100.0%）/ exact 100
+- **双因复合初测（全量 60 条，来源 `data/d38_recall_stats.json`）**：**exact = 17/60（28.33%）**、**avg set F1 = 0.6028**；`cross_day + order_void`、`duplicate_charge + order_void` 等双因单稳定输出 2 个正确原因
+- 口径分离验证：单因用 exact match、多因用 set F1，避免双因“2 中 1”直接归零；双因 exact 明显低于单因主因是条件互相掩盖（如 `cross_day` 要求 `amount == received` 被叠加的金额类差异破坏），符合设计 §4.6 / §7 复合故障分层预期
+- 工程优化：`EvidenceSources` 增加可选 `cache: bool = False`（默认关闭，不破坏“拔表返 gap”语义），批量评测开启后 660 笔耗时从 ~32s 降至 ~2s
+- 坑：复合单的真值分量在 `manifest.jsonl` 的 `params.components`（而非 `expected_reasons`，后者存的是预匹配归因桶）
