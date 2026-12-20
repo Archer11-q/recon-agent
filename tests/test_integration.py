@@ -15,6 +15,7 @@ from agent.hypotheses import HYPOTHESIS_BY_KEY
 from agent.loop import ABSTAIN, CONCLUSION, REJECT, STOP_CONCLUDED, main, run_episode
 from agent.scoring import build_params, load_config
 from tools import TOOLS, EvidenceSources, call_tool
+from agent.eval_d38 import set_f1
 
 DATA_DIR = Path("data/injected")
 MAIN_TYPES = (
@@ -158,3 +159,41 @@ def test_holdout_samples_retrievable_and_safe(injected_env: dict, holdout_type: 
         assert ctx["excluded"]
         assert ctx["collected_evidence"]
         assert ctx["suggested_checks"]
+
+
+def test_compound_double_cause_end_to_end(injected_env: dict) -> None:
+    """双因复合单端到端：真数据快照上应同时输出 2 个正确原因，不是二选一。"""
+    candidates = [
+        item
+        for item in injected_env["manifest"]
+        if item.get("is_compound")
+           and set((item.get("params") or {}).get("components") or ()) == {"cross_day", "order_void"}
+    ]
+    assert candidates, "manifest 中找不到 cross_day + order_void 双因复合样本"
+    sample = candidates[0]
+
+    residual: pd.DataFrame = injected_env["residual"]
+    row = residual.loc[residual["order_id"] == sample["order_id"]].iloc[0].to_dict()
+    sources: EvidenceSources = injected_env["sources"]
+    episode = run_episode(
+        row,
+        cfg=injected_env["cfg"],
+        params=injected_env["params"],
+        call=lambda name, payload: call_tool(TOOLS[name], sources, payload),
+    )
+
+    expected = set(sample["params"]["components"])
+    assert episode.status == CONCLUSION
+    assert episode.stop_reason == STOP_CONCLUDED
+    assert len(episode.reasons) == 2
+    assert set(episode.reasons) == expected
+    assert set_f1(expected, set(episode.reasons)) == 1.0
+
+
+def test_set_f1_metric_behavior() -> None:
+    """多因 set F1 与单因 exact match 口径区分：2 命中 1 得 2/3 而非 0。"""
+    assert set_f1({"cross_day", "order_void"}, {"cross_day", "order_void"}) == 1.0
+    assert set_f1({"cross_day", "order_void"}, {"cross_day"}) == pytest.approx(2.0 / 3.0)
+    assert set_f1({"cross_day", "order_void"}, {"combo_payment"}) == 0.0
+    assert set_f1({"cross_day", "order_void"}, set()) == 0.0
+

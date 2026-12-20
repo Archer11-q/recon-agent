@@ -66,22 +66,35 @@ class EvidenceSources:
     单测直接传 tmp 目录，不依赖真实数据。
     """
 
-    def __init__(self, data_dir: Path | str = "data") -> None:
+    def __init__(self, data_dir: Path | str = "data", *, cache: bool = False) -> None:
         self.data_dir = Path(data_dir)
+        # 批量评测（600+ 笔）时开启表级缓存，避免每笔重复读 10 万行 parquet；单笔/单测默认关闭
+        self._cache_enabled = cache
+        self._table_cache: dict[str, tuple[pd.DataFrame | None, dict | None]] = {}
 
     def _read(self, name: str, columns: list[str]) -> tuple[pd.DataFrame | None, dict | None]:
         """读表并校验必需列；任何"读不到"都转成缺口，不让异常漏出去。"""
+        if self._cache_enabled and name in self._table_cache:
+            return self._table_cache[name]
+
         path = self.data_dir / f"{name}.parquet"
         if not path.exists():
-            return None, gap("table_missing", f"{name}.parquet 不存在（{self.data_dir}）")
-        try:
-            df = pd.read_parquet(path)
-        except Exception as exc:  # 损坏的 parquet 同样是"这份证据拿不到"
-            return None, gap("table_missing", f"{name}.parquet 读取失败：{exc}")
-        missing = [c for c in columns if c not in df.columns]
-        if missing:
-            return None, gap("field_missing", f"{name}.parquet 缺少列 {missing}")
-        return df, None
+            result = (None, gap("table_missing", f"{name}.parquet 不存在（{self.data_dir}）"))
+        else:
+            try:
+                df = pd.read_parquet(path)
+            except Exception as exc:  # 损坏的 parquet 同样是"这份证据拿不到"
+                result = (None, gap("table_missing", f"{name}.parquet 读取失败：{exc}"))
+            else:
+                missing = [c for c in columns if c not in df.columns]
+                if missing:
+                    result = (None, gap("field_missing", f"{name}.parquet 缺少列 {missing}"))
+                else:
+                    result = (df, None)
+
+        if self._cache_enabled:
+            self._table_cache[name] = result
+        return result
 
     def get_order(self, order_id: str) -> dict:
         """查订单状态、金额、下单时间（成本：低）。
