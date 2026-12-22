@@ -207,3 +207,12 @@
   - `agent/loop.py` 每步 `trace` 补齐工具入参 `args`、返回状态 `tool_status` 与判定依据 `basis`（`verdict` + `fields` + `rule`）
   - 新增 `agent/trace.py`：展开 `run` / `step` / `tool_call` 三层 span，自动打 `gap` / `abstain` / `degraded` / `retry` 标签，`customer_id` 脱敏为 SHA-256 前 8 位，支持 `filter_runs_by_tag()` 与 `replay_run()` 事后重放
   - 新增 `agent/run.py`：统一 CLI 支持单笔 `--trace`、批量 `--holdout` 与 `--replay <jsonl> --tag abstain` 秒级定位重放
+
+## D40 · 动作层①（幂等键唯一索引落库 + SQLite mock 账本）
+
+- 命令：`pytest tests/test_actions.py -v`（7 passed）；`pytest -q` → **135 passed**（+7）
+- 新增 `actions/`（L3 动作层）：
+  - `actions/idempotency.py`：按设计 §6 构造 `idempotency_key = sha256(f"{diff_id}|{action_type}|{amount:.2f}|{target_ledger}")`（不含时间戳；金额以整数分输入、经 `Decimal(amount_cents) / Decimal(100)` 定长 `:.2f` 格式化，无 float 中间态），定义 `PendingAction` / `ActionResult` 与 `POST` / `REVERSE`
+  - `actions/ledger.py`：单机 SQLite `MockLedger`，含 `ledger_accounts`（期初/当前余额分）与 `actions`（`idempotency_key TEXT NOT NULL UNIQUE` 唯一索引）；`execute()` 在单事务内先插唯一键再更新余额，捕获 `sqlite3.IntegrityError` 后回滚并原样返回上次落库结果且 `executed=False`；提供 `recompute_balance()` / `is_balanced()` 精确整数分账平重算
+- 判据对照：同一笔 pending 动作连提 5 次，mock 账本入账次数恒为 1，第 1 次 `executed=True`、第 2–5 次 `executed=False`；关库重启新建实例重提同键仍 `executed=False`，证明靠 SQLite 唯一索引而非内存判重
+- 选型口径：单机 CLI 无需独立数据库服务，`sqlite3` 零外部依赖且原生具备 ACID 事务与持久化唯一索引，SQL 封装在 `MockLedger` 内便于未来平滑替换 PostgreSQL

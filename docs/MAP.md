@@ -14,6 +14,7 @@
     ├── injector/               注入：造差异 + 清单校验
     ├── tools/                  证据源工具层（Agent 取证入口）
     ├── agent/                  诊断层：假设集与取证排序（D34 起）
+    ├── actions/                动作层（L3）：幂等键与 SQLite mock 账本（D40 起）
     ├── tests/                  单测
     ├── scripts/run_all.sh      一条命令跑全链
     ├── data/                   产物（不入库）
@@ -40,8 +41,11 @@
 | `agent/trace.py` | 本地 JSONL trace：`run`/`step`/`tool_call` 三层 span、必填标签、脱敏、过滤与事后重放 |
 | `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace、holdout 60 条初测、按标签重放 |
 | `agent/eval_d38.py` | D38 初测 CLI：单因 6 类 recall/exact 与双因复合 set F1，结果落盘 `data/d38_recall_stats.json` |
+| `actions/idempotency.py` | 动作层幂等键构造（`Decimal` 定长 `:.2f`）与 `PendingAction` / `ActionResult` |
+| `actions/ledger.py` | SQLite mock 账本：唯一索引幂等执行 + 精确整数分账平重算 |
 | `tests/test_integration.py` | 6 类主线 + 双因复合端到端集成测试 + 3 类 holdout 开放世界预埋校验 + CLI 烟测 |
 | `tests/test_trace.py` | JSONL trace 读写、标签过滤、脱敏、重放与 holdout 统计单测 |
+| `tests/test_actions.py` | 动作层幂等键、连提 5 次入账恒为 1、重启持久幂等与账平重算单测 |
 
 ## 数据流
 
@@ -75,7 +79,8 @@
   双因复合 60 条 avg set F1 **0.6028**、`EvidenceSources` 可选缓存（`122 passed`）。
 - 已完成（D39）：**holdout 初测 + JSONL trace** —— 3 类 holdout 60 条检出率 **100.0%**、弃权率 **91.67%**，
   本地 JSONL trace 三层 span + 标签过滤 + 事后重放（`128 passed`）。
-- 未开始：动作层（D40–D41）、评测框架。
+- 已完成（D40）：**动作层①** —— `actions/` 幂等键唯一索引落库 + SQLite mock 账本与整数分账平重算（`135 passed`）。
+- 未开始：动作断言集（D41）、评测框架。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 
