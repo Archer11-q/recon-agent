@@ -186,6 +186,7 @@ def run_episode(
         clock: Callable[[], float] = time.monotonic,
         token_counter: Callable[[dict], int] = _estimate_tokens,
         source_selector: Callable[[list[Hypothesis], tuple[str, ...]], str | None] | None = None,
+        on_step: Callable[[dict], None] | None = None,
 ) -> Episode:
     """跑一笔单的完整取证循环。
 
@@ -306,6 +307,21 @@ def run_episode(
             "tokens_used": tokens_used,
             "elapsed_s": round(elapsed_s, 4),
         })
+
+        if on_step is not None:
+            # 每轮取证与剪枝后立即吐出可序列化进度快照，供 SQLite checkpoint 落盘
+            on_step({
+                "step": len(trace),
+                "remaining": [h.key for h in remaining],
+                "tried": list(tried),
+                "availability": dict(availability),
+                "evidence": dict(evidence),
+                "conclusions": list(conclusions),
+                "excluded": list(excluded),
+                "missing": list(missing),
+                "trace": list(trace),
+                "tokens_used": tokens_used,
+            })
 
         # 无进展判定（设计 §4.4）：连续 N 轮调用同一证据源且结论不变 → 强制弃权
         progress_sig = (source, tuple(conclusions))
