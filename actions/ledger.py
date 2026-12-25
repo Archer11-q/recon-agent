@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS actions (
     action_type TEXT NOT NULL CHECK (action_type IN ('post', 'reverse')),
     amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
     target_ledger TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'executed', 'rolled_back')),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'executed', 'rolled_back', 'rejected')),
     reason TEXT NOT NULL DEFAULT '',
     balance_after_cents INTEGER NOT NULL,
     created_at TEXT NOT NULL
@@ -249,3 +249,234 @@ class MockLedger:
             params.append(order_id)
         sql = f"SELECT COUNT(*) AS cnt FROM actions WHERE {' AND '.join(clauses)}"
         return int(self._conn.execute(sql, params).fetchone()["cnt"])
+
+    def submit_pending(self, action: PendingAction) -> ActionResult:
+        """两段式第一段：仅把动作落库为 pending，绝不改动账本余额，等待人工确认。"""
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            with self._conn:
+                # 确保帐户行存在，存在则静默跳过，不存在就插入
+                self._conn.execute(
+                    """
+                    INSERT
+                    OR IGNORE INTO ledger_accounts (order_id, target_ledger, initial_cents, current_cents)
+                    VALUES (?, ?, 0, 0)
+                    """,
+                    (action.order_id, action.target_ledger),
+                )
+                acc = self._conn.execute(
+                    """
+                    SELECT current_cents
+                    FROM ledger_accounts
+                    WHERE order_id = ?
+                      AND target_ledger = ?
+                    """,
+                    (action.order_id, action.target_ledger),
+                ).fetchone()
+                current_balance = int(acc["current_cents"])
+
+                self._conn.execute(
+                    """
+                    INSERT INTO actions (idempotency_key, diff_id, order_id, action_type,
+                                         amount_cents, target_ledger, status, reason,
+                                         balance_after_cents, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                    """,
+                    (
+                        action.idempotency_key,
+                        action.diff_id,
+                        action.order_id,
+                        action.action_type,
+                        action.amount_cents,
+                        action.target_ledger,
+                        action.reason,
+                        current_balance,
+                        now,
+                    ),
+                )
+            return ActionResult(
+                idempotency_key=action.idempotency_key,
+                diff_id=action.diff_id,
+                order_id=action.order_id,
+                action_type=action.action_type,
+                amount_cents=action.amount_cents,
+                target_ledger=action.target_ledger,
+                executed=False,
+                status="pending",
+                balance_cents=current_balance,
+            )
+        except sqlite3.IntegrityError:
+            # 同幂等键已提交过：直接回传当前库内状态，不重复创建
+            existing = self._conn.execute(
+                """
+                SELECT idempotency_key,
+                       diff_id,
+                       order_id,
+                       action_type,
+                       amount_cents,
+                       target_ledger,
+                       status,
+                       balance_after_cents
+                FROM actions
+                WHERE idempotency_key = ?
+                """,
+                (action.idempotency_key,),
+            ).fetchone()
+            if existing is None:
+                raise
+            return ActionResult(
+                idempotency_key=str(existing["idempotency_key"]),
+                diff_id=str(existing["diff_id"]),
+                order_id=str(existing["order_id"]),
+                action_type=str(existing["action_type"]),
+                amount_cents=int(existing["amount_cents"]),
+                target_ledger=str(existing["target_ledger"]),
+                executed=False,
+                status=str(existing["status"]),
+                balance_cents=int(existing["balance_after_cents"]),
+            )
+
+    def list_pending(self) -> list[dict]:
+        """列出所有待人工确认的 pending 动作。"""
+        rows = self._conn.execute(
+            """
+            SELECT idempotency_key,
+                   diff_id,
+                   order_id,
+                   action_type,
+                   amount_cents,
+                   target_ledger,
+                   reason,
+                   created_at
+            FROM actions
+            WHERE status = 'pending'
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def confirm(
+            self,
+            idempotency_key: str,
+            *,
+            approved: bool,
+            expected_balance_cents: int | None = None,
+            reject_reason: str = "",
+    ) -> ActionResult:
+        """两段式第二段：人工确认或拒绝指定 pending 动作。
+
+        - 已 executed / rejected：幂等返回上次结果且 executed=False；
+        - pending + approved=False：流转为 rejected，账本零变动，带拒绝告警；
+        - pending + approved=True：单事务流转为 executed + 更新账本 + 后置账平校验（不平则回滚回 pending）。
+        """
+        row = self._conn.execute(
+            """
+            SELECT idempotency_key,
+                   diff_id,
+                   order_id,
+                   action_type,
+                   amount_cents,
+                   target_ledger,
+                   status,
+                   balance_after_cents
+            FROM actions
+            WHERE idempotency_key = ?
+            """,
+            (idempotency_key,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"找不到待确认动作：{idempotency_key}")
+
+        status = str(row["status"])
+        order_id = str(row["order_id"])
+        target_ledger = str(row["target_ledger"])
+        action_type = str(row["action_type"])
+        amount_cents = int(row["amount_cents"])
+        diff_id = str(row["diff_id"])
+
+        # 幂等保护：已执行或已拒绝的动作不再重复变更账本
+        if status != "pending":
+            return ActionResult(
+                idempotency_key=idempotency_key,
+                diff_id=diff_id,
+                order_id=order_id,
+                action_type=action_type,
+                amount_cents=amount_cents,
+                target_ledger=target_ledger,
+                executed=False,
+                status=status,
+                balance_cents=int(row["balance_after_cents"]),
+                alert="already_rejected" if status == "rejected" else "",
+            )
+
+        if not approved:
+            current_balance = self.recompute_balance(order_id, target_ledger)
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE actions SET status = 'rejected', balance_after_cents = ? WHERE idempotency_key = ?",
+                    (current_balance, idempotency_key),
+                )
+            return ActionResult(
+                idempotency_key=idempotency_key,
+                diff_id=diff_id,
+                order_id=order_id,
+                action_type=action_type,
+                amount_cents=amount_cents,
+                target_ledger=target_ledger,
+                executed=False,
+                status="rejected",
+                balance_cents=current_balance,
+                alert=f"rejected_by_human: {reject_reason or '人工拒绝执行'}",
+            )
+
+        delta = amount_cents if action_type == POST else -amount_cents
+        try:
+            with self._conn:
+                acc = self._conn.execute(
+                    "SELECT current_cents FROM ledger_accounts WHERE order_id = ? AND target_ledger = ?",
+                    (order_id, target_ledger),
+                ).fetchone()
+                new_balance = int(acc["current_cents"]) + delta
+                self._conn.execute(
+                    """
+                    UPDATE actions
+                    SET status              = 'executed',
+                        balance_after_cents = ?
+                    WHERE idempotency_key = ?
+                      AND status = 'pending'
+                    """,
+                    (new_balance, idempotency_key),
+                )
+                self._conn.execute(
+                    "UPDATE ledger_accounts SET current_cents = ? WHERE order_id = ? AND target_ledger = ?",
+                    (new_balance, order_id, target_ledger),
+                )
+                if expected_balance_cents is not None:
+                    recomputed = self.recompute_balance(order_id, target_ledger)
+                    if recomputed != int(expected_balance_cents):
+                        raise _PostCheckError(recomputed, int(expected_balance_cents))
+            return ActionResult(
+                idempotency_key=idempotency_key,
+                diff_id=diff_id,
+                order_id=order_id,
+                action_type=action_type,
+                amount_cents=amount_cents,
+                target_ledger=target_ledger,
+                executed=True,
+                status="executed",
+                balance_cents=new_balance,
+            )
+        except _PostCheckError as err:
+            restored = self.recompute_balance(order_id, target_ledger)
+            return ActionResult(
+                idempotency_key=idempotency_key,
+                diff_id=diff_id,
+                order_id=order_id,
+                action_type=action_type,
+                amount_cents=amount_cents,
+                target_ledger=target_ledger,
+                executed=False,
+                status="rolled_back",
+                balance_cents=restored,
+                alert=str(err),
+            )

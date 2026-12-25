@@ -16,6 +16,7 @@ from agent.loop import ABSTAIN, CONCLUSION, REJECT, STOP_CONCLUDED, main, run_ep
 from agent.scoring import build_params, load_config
 from tools import TOOLS, EvidenceSources, call_tool
 from agent.eval_d38 import set_f1
+from actions import MockLedger, TASK_COMPLETED, TASK_PARTIAL_COMPLETED, plan_action, run_two_phase
 
 DATA_DIR = Path("data/injected")
 MAIN_TYPES = (
@@ -197,3 +198,63 @@ def test_set_f1_metric_behavior() -> None:
     assert set_f1({"cross_day", "order_void"}, {"combo_payment"}) == 0.0
     assert set_f1({"cross_day", "order_void"}, set()) == 0.0
 
+
+def test_e2e_diagnosis_to_two_phase_action_approved(injected_env: dict, tmp_path: Path) -> None:
+    """端到端回归①：真退款未回写单 → 诊断循环 → plan_action → 二次确认执行 → 账平且幂等。"""
+    oid = _pick_order_id(injected_env, "refund_not_posted")
+    residual: pd.DataFrame = injected_env["residual"]
+    row = residual.loc[residual["order_id"] == oid].iloc[0].to_dict()
+    sources: EvidenceSources = injected_env["sources"]
+
+    ep = run_episode(
+        row,
+        cfg=injected_env["cfg"],
+        params=injected_env["params"],
+        call=lambda name, payload: call_tool(TOOLS[name], sources, payload),
+    )
+    assert ep.status == CONCLUSION and "refund_not_posted" in ep.reasons
+
+    action = plan_action(f"e2e-{oid[:8]}", "refund_not_posted", row)
+    assert action is not None
+
+    with MockLedger(tmp_path / "e2e_ok.db") as ledger:
+        ledger.seed_account(oid, action.target_ledger, int(row["amount_cents"]))
+        outcome = run_two_phase(
+            ledger, action, approved=True, expected_balance_cents=int(row["received_cents"])
+        )
+        assert outcome.task_status == TASK_COMPLETED
+        assert outcome.action_result.executed is True
+        assert ledger.is_balanced(oid, action.target_ledger, int(row["received_cents"]))
+
+        # 再次连提 4 次确认，入账次数恒为 1
+        for _ in range(4):
+            assert ledger.confirm(action.idempotency_key, approved=True).executed is False
+        assert ledger.execution_count(idempotency_key=action.idempotency_key) == 1
+
+
+def test_e2e_diagnosis_to_two_phase_action_rejected(injected_env: dict, tmp_path: Path) -> None:
+    """端到端回归②：真分期手续费单 → 诊断循环 → plan_action → 人工拒绝 → 账本零变动且部分完成。"""
+    oid = _pick_order_id(injected_env, "installment_fee")
+    residual: pd.DataFrame = injected_env["residual"]
+    row = residual.loc[residual["order_id"] == oid].iloc[0].to_dict()
+    sources: EvidenceSources = injected_env["sources"]
+
+    ep = run_episode(
+        row,
+        cfg=injected_env["cfg"],
+        params=injected_env["params"],
+        call=lambda name, payload: call_tool(TOOLS[name], sources, payload),
+    )
+    assert ep.status == CONCLUSION and "installment_fee" in ep.reasons
+
+    action = plan_action(f"e2e-{oid[:8]}", "installment_fee", row)
+    assert action is not None
+
+    with MockLedger(tmp_path / "e2e_rej.db") as ledger:
+        orig_gl = int(row["amount_cents"])
+        ledger.seed_account(oid, action.target_ledger, orig_gl)
+        outcome = run_two_phase(ledger, action, approved=False, reject_reason="暂缓补记手续费")
+
+        assert outcome.task_status == TASK_PARTIAL_COMPLETED
+        assert ledger.recompute_balance(oid, action.target_ledger) == orig_gl
+        assert ledger.execution_count(order_id=oid) == 0

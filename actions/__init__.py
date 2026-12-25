@@ -9,6 +9,13 @@ from actions.assertions import (
     render_markdown_section,
     run_all_assertions,
 )
+from actions.confirm import (
+    TASK_COMPLETED,
+    TASK_PARTIAL_COMPLETED,
+    TASK_ROLLED_BACK,
+    ConfirmOutcome,
+    run_two_phase,
+)
 from actions.idempotency import (
     POST,
     REVERSE,
@@ -39,4 +46,9 @@ __all__ = [
     "plan_action",
     "render_markdown_section",
     "run_all_assertions",
+    "ConfirmOutcome",
+    "TASK_COMPLETED",
+    "TASK_PARTIAL_COMPLETED",
+    "TASK_ROLLED_BACK",
+    "run_two_phase",
 ]

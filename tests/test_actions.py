@@ -10,6 +10,9 @@ import pytest
 from actions import (
     POST,
     REVERSE,
+    TASK_COMPLETED,
+    TASK_PARTIAL_COMPLETED,
+    TASK_ROLLED_BACK,
     MockLedger,
     PendingAction,
     assert_amount_exact,
@@ -20,8 +23,8 @@ from actions import (
     plan_action,
     render_markdown_section,
     run_all_assertions,
+    run_two_phase,
 )
-
 
 OID = "e481f51cbdc54678b7cc49136f2d6af7"
 
@@ -209,3 +212,58 @@ def test_run_all_assertions_and_render_markdown_section(tmp_path: Path) -> None:
     for name in ("幂等", "方向", "金额", "后置校验"):
         assert name in md
     assert "FAIL" not in md
+
+
+def test_two_phase_pending_then_approve_executes_and_is_idempotent(tmp_path: Path) -> None:
+    """两段式确认：pending 落库不改余额 → 确认后精准入账 → 重复确认 4 次仍只入账 1 次。"""
+    action = PendingAction.create(
+        diff_id="2p-ok-001", order_id=OID, action_type=POST, amount_cents=204,
+        target_ledger="gl_ledger", reason="installment_fee",
+    )
+    with MockLedger(tmp_path / "2p_ok.db") as ledger:
+        ledger.seed_account(OID, "gl_ledger", 7967)
+        pending_res = ledger.submit_pending(action)
+        assert pending_res.status == "pending" and pending_res.executed is False
+        assert ledger.recompute_balance(OID, "gl_ledger") == 7967
+        assert len(ledger.list_pending()) == 1
+
+        first = ledger.confirm(action.idempotency_key, approved=True, expected_balance_cents=8171)
+        retries = [ledger.confirm(action.idempotency_key, approved=True) for _ in range(4)]
+
+        assert first.executed is True and first.status == "executed" and first.balance_cents == 8171
+        assert all(r.executed is False and r.status == "executed" for r in retries)
+        assert ledger.execution_count(idempotency_key=action.idempotency_key) == 1
+        assert ledger.list_pending() == []
+
+
+def test_two_phase_reject_turns_partial_completed(tmp_path: Path) -> None:
+    """人工拒绝：动作转 rejected、账本零变动、任务状态如实上报 partial_completed。"""
+    action = PendingAction.create(
+        diff_id="2p-rej-001", order_id=OID, action_type=REVERSE, amount_cents=6894,
+        target_ledger="gl_ledger", reason="refund_not_posted",
+    )
+    with MockLedger(tmp_path / "2p_rej.db") as ledger:
+        ledger.seed_account(OID, "gl_ledger", 22980)
+        outcome = run_two_phase(ledger, action, approved=False, reject_reason="需财务复核退款凭证")
+
+        assert outcome.task_status == TASK_PARTIAL_COMPLETED
+        assert outcome.action_result.status == "rejected"
+        assert outcome.action_result.executed is False
+        assert "需财务复核退款凭证" in outcome.report
+        assert ledger.recompute_balance(OID, "gl_ledger") == 22980
+        assert ledger.execution_count(order_id=OID) == 0
+
+
+def test_two_phase_approve_post_check_rollback(tmp_path: Path) -> None:
+    """确认阶段后置账平不平：事务回滚、余额还原、入账次数 0、任务态 rolled_back。"""
+    action = PendingAction.create(
+        diff_id="2p-rb-001", order_id=OID, action_type=POST, amount_cents=100, target_ledger="gl_ledger"
+    )
+    with MockLedger(tmp_path / "2p_rb.db") as ledger:
+        ledger.seed_account(OID, "gl_ledger", 5000)
+        outcome = run_two_phase(ledger, action, approved=True, expected_balance_cents=5200)
+
+        assert outcome.task_status == TASK_ROLLED_BACK
+        assert outcome.action_result.status == "rolled_back"
+        assert ledger.recompute_balance(OID, "gl_ledger") == 5000
+        assert ledger.execution_count(order_id=OID) == 0
