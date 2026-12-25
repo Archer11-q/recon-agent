@@ -37,7 +37,8 @@
 | `tools/registry.py` | 工具元数据（成本等级）+ 参数校验的唯一调用边界 |
 | `agent/hypotheses.py` | 6 类假设的可执行判定条件（support / refute / unknown） |
 | `agent/scoring.py` | 取证排序：`score_all` / `rank`（先验增益 × 可得性 / 成本等级） |
-| `agent/loop.py` | 诊断循环：一次一源取证 → 判定 → 剪枝、三级出口、四道刹车与转人工上下文，含单笔 CLI |
+| `agent/loop.py` | 诊断循环：一次一源取证 → 判定 → 剪枝、三级出口、四道刹车、`on_step` 进度回调，含单笔 CLI |
+| `agent/checkpoint.py` | §8.1 run 状态机 + SQLite `RunStore` step 级 checkpoint 持久化与待恢复扫描 |
 | `agent/trace.py` | 本地 JSONL trace：`run`/`step`/`tool_call` 三层 span、必填标签、脱敏、过滤与事后重放 |
 | `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace、holdout 60 条初测、按标签重放 |
 | `agent/eval_d38.py` | D38 初测 CLI：单因 6 类 recall/exact 与双因复合 set F1，结果落盘 `data/d38_recall_stats.json` |
@@ -49,6 +50,7 @@
 | `tests/test_integration.py` | 6 类主线 + 双因复合 + 3 类 holdout + 循环-动作两段式端到端集成测试 + CLI 烟测 |
 | `tests/test_trace.py` | JSONL trace 读写、标签过滤、脱敏、重放与 holdout 统计单测 |
 | `tests/test_actions.py` | 动作层幂等键、连提 5 次入账恒为 1、结论映射、两段式确认/拒绝、后置回滚与 §7.5 四条断言单测 |
+| `tests/test_checkpoint.py` | run 状态机流转、批量落库可查与模拟 kill 重启识别待恢复 run 单测 |
 
 ## 数据流
 
@@ -85,7 +87,8 @@
 - 已完成（D40）：**动作层①** —— `actions/` 幂等键唯一索引落库 + SQLite mock 账本与整数分账平重算（`135 passed`）。
 - 已完成（D41）：**动作层②** —— `actions/planner.py` 结论映射 + 后置校验回滚告警 + `actions/assertions.py` 四条断言 4/4 PASS 与报告导出（`141 passed`）。
 - 已完成（D42）：**动作层③（W5 收口）** —— `actions/confirm.py` 二次确认两段式 CLI（明细防盲审 + 拒绝转 `partial_completed`）与循环-动作端到端集成回归（`146 passed`）。
-- 未开始：run 状态机与断点恢复（D43–D44）、全链路可观测与评测框架（W8）。
+- 已完成（D43）：**run 状态机 + checkpoint** —— `agent/checkpoint.py` SQLite `RunStore` 持久化与 kill 后 `running` 待恢复识别（`151 passed`）。
+- 未开始：断点续跑与动作幂等恢复验收（D44）、全链路可观测与评测框架（W8）。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

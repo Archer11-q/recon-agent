@@ -17,11 +17,11 @@
   D31 工程化收口、D32–D33 工具层（5 源齐活）、
   D34–D38 诊断循环与收口（单因 recall 90.83% / 双因 avg set F1 0.6028）、
   D39 holdout 初测（检出 100% / 弃权 91.67%）+ 本地 JSONL trace、
-  D40–D41 动作层（幂等键唯一索引 / SQLite mock 账本 / 结论映射 / §7.5 四条断言 4/4 PASS）、
-  **D42 动作层③（二次确认两段式 CLI + 拒绝转 `partial_completed` + 循环-动作端到端回归）已完成**。
+  D40–D42 动作层全量收口（幂等键唯一索引 / §7.5 四条断言 4/4 PASS / 二次确认两段式 CLI）、
+  **D43 run 状态机 + SQLite step 级 checkpoint 持久化已完成**。
 - 当前日期对应计划：**W8 = 项目冲刺③（断点恢复 + 可观测 + 评测框架）**。
-- 下一步任务：D43 run 状态机 + checkpoint（设计 §8.1）——`pending → running → (succeeded/abstained/rejected/failed)`，
-  每笔差异单 = 一个 run（`run_id = diff_id`），进度（已取证 / 已排除假设）持久化 SQLite，支持识别待恢复 run。
+- 下一步任务：D44 断点续跑验收（设计 §8.1）——支持从 `RunStore` 快照断点续跑（跑到第 3 跳 kill，重启后从第 4 跳继续不重头取证），
+  且恢复路径必须用幂等键查 `MockLedger` 校验动作是否已执行，确保无重复副作用。
 
 ## 2. 环境
 
@@ -44,7 +44,7 @@
   gl_ledger 99440 / batch_meta 627。
 - 支付账两张表的分工：`payment_lines.parquet` 是**唯一真源**（一行一笔支付），`payments.parquet` 是它的
   **汇总视图**（一行一单），由 `build_received()` 派生；不要再按「聚合表」理解 payments。
-- 单测：`pytest -q` → **146 passed**（D42 起；D41 是 141）。
+- 单测：`pytest -q` → **151 passed**（D43 起；D42 是 146）。
 
 ## 4. 已定死的口径（动了就前功尽弃）
 

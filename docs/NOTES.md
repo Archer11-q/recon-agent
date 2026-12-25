@@ -234,3 +234,11 @@
   - `actions/confirm.py`：封装 `run_two_phase()`（区分 `completed` / `partial_completed` / `rolled_back`）与人工确认 CLI `python -m actions.confirm`；审阅修复了盲审问题——`--key` 交互确认前必先打印含订单号、补记/冲正方向、Decimal 金额、目标账本、当前余额与诊断原因的明细卡片
   - `tests/test_integration.py`：补齐「真实 `data/injected/` 残差单 → 诊断循环 → `plan_action` → 两段式确认/拒绝 → 账平与 5 次幂等」端到端回归
 - 判据对照：W4（诊断循环）与 W5（动作层：连提 5 次入账恒为 1 + 四条断言全过 + 二次确认两段式）判据全部达成
+
+## D43 · run 状态机 + SQLite step 级 checkpoint 持久化
+
+- 命令：`pytest tests/test_checkpoint.py -v`（5 passed）；`pytest -q` → **151 passed**（+5）
+- 新增与改动：
+  - `agent/loop.py`：`run_episode()` 增加可选每步回调 `on_step`，每轮取证与剪枝后吐出可序列化进度快照（`step` / `remaining` / `tried` / `availability` / `evidence` / `conclusions` / `excluded` / `missing` / `trace` / `tokens_used`）
+  - `agent/checkpoint.py`：落地设计 §8.1 状态机 `pending → running → (succeeded | abstained | rejected | failed)`（`abstained`/`rejected` 均不判为 `failed`）；以自建 SQLite `RunStore`（`runs` 表）为唯一 source of truth，不引入额外框架双写打架；提供 `run_with_checkpoint()` / `run_batch_with_checkpoint()` 与 `list_recoverable()`
+- 判据对照：批量跑残差单时每笔 `run_id = diff_id` 的状态与进度均持久落库可查；模拟中途强杀（`SystemExit` 不走 `except Exception`）关库重启后，`list_recoverable()` 精准识别 `running` 状态为待恢复且保留中断前已取证/已排除快照
