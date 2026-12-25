@@ -98,3 +98,4 @@ class ActionResult:
     executed: bool
     status: str
     balance_cents: int
+    alert: str = ""  # 后置校验不平回滚时的告警详情

@@ -38,6 +38,14 @@ CREATE TABLE IF NOT EXISTS actions (
 );
 """
 
+class _PostCheckError(Exception):
+    """后置校验不平：触发 with self._conn 事务自动回滚，不留脏入账。"""
+
+    def __init__(self, actual: int, expected: int) -> None:
+        self.actual = actual
+        self.expected = expected
+        super().__init__(f"post_check_failed: recomputed={actual} != expected={expected}")
+
 
 class MockLedger:
     """单机 SQLite mock 账本：支持补记/冲正幂等执行与精确整数分账平重算。"""
@@ -76,11 +84,18 @@ class MockLedger:
                 (order_id, target_ledger, initial_cents, initial_cents),
             )
 
-    def execute(self, action: PendingAction) -> ActionResult:
-        """在单事务内幂等执行补记/冲正。
+    def execute(
+            self,
+            action: PendingAction,
+            *,
+            expected_balance_cents: int | None = None,
+    ) -> ActionResult:
+        """在单事务内幂等执行补记/冲正：传入 expected_balance_cents 时执行后置账平校验。
 
-        首次执行：写 actions 表（受 UNIQUE(idempotency_key) 约束）并更新账本余额，返回 executed=True；
-        重复提交：捕获 IntegrityError 回滚当前事务，原样返回上次落库结果且 executed=False。
+        - 首次执行且账平：提交事务，返回 executed=True, status='executed'；
+        - 首次执行但后置校验不平：抛 _PostCheckError 触发事务回滚（余额与 actions 均还原），
+          返回 executed=False, status='rolled_back' 并携带 alert 告警；
+        - 重复提交命中唯一索引：捕获 IntegrityError 回滚，原样返回上次落库结果且 executed=False。
         """
         delta = action.amount_cents if action.action_type == POST else -action.amount_cents
         now = datetime.now(timezone.utc).isoformat()
@@ -132,6 +147,13 @@ class MockLedger:
                     """,
                     (new_balance, action.order_id, action.target_ledger),
                 )
+
+                # 后置校验（设计 §4.7 / §7.5）：同一事务内重算账平，不平立即抛异常触发回滚
+                if expected_balance_cents is not None:
+                    recomputed = self.recompute_balance(action.order_id, action.target_ledger)
+                    if recomputed != int(expected_balance_cents):
+                        raise _PostCheckError(recomputed, int(expected_balance_cents))
+
             return ActionResult(
                 idempotency_key=action.idempotency_key,
                 diff_id=action.diff_id,
@@ -142,6 +164,21 @@ class MockLedger:
                 executed=True,
                 status="executed",
                 balance_cents=new_balance,
+            )
+        except _PostCheckError as err:
+            # 事务已自动回滚，读回当前真实余额并附告警信息
+            restored = self.recompute_balance(action.order_id, action.target_ledger)
+            return ActionResult(
+                idempotency_key=action.idempotency_key,
+                diff_id=action.diff_id,
+                order_id=action.order_id,
+                action_type=action.action_type,
+                amount_cents=action.amount_cents,
+                target_ledger=action.target_ledger,
+                executed=False,
+                status="rolled_back",
+                balance_cents=restored,
+                alert=str(err),
             )
         except sqlite3.IntegrityError:
             # 唯一索引命中：不重复入账，直接返回上次执行结果且 executed=False

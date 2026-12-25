@@ -7,7 +7,21 @@ from pathlib import Path
 
 import pytest
 
-from actions import POST, REVERSE, MockLedger, PendingAction, make_idempotency_key
+from actions import (
+    POST,
+    REVERSE,
+    MockLedger,
+    PendingAction,
+    assert_amount_exact,
+    assert_direction,
+    assert_idempotency,
+    assert_post_check_rollback,
+    make_idempotency_key,
+    plan_action,
+    render_markdown_section,
+    run_all_assertions,
+)
+
 
 OID = "e481f51cbdc54678b7cc49136f2d6af7"
 
@@ -134,3 +148,64 @@ def test_distinct_actions_for_same_order_execute_independently(tmp_path: Path) -
         assert ledger.execute(a2).executed is True
         assert ledger.execution_count(order_id=OID) == 2
         assert ledger.recompute_balance(OID, "gl_ledger") == 10300
+
+
+def test_planner_maps_all_six_reasons_to_expected_direction() -> None:
+    """结论→动作映射表：补记/冲正方向与金额 100% 准确，cross_day 不调金额。"""
+    fee_act = plan_action(
+        "d-fee", "installment_fee",
+        {"order_id": OID, "receivable_cents": 8171, "received_cents": 8171, "amount_cents": 7967},
+    )
+    assert fee_act is not None and fee_act.action_type == POST and fee_act.amount_cents == 204
+
+    ref_act = plan_action(
+        "d-ref", "refund_not_posted",
+        {"order_id": OID, "receivable_cents": 22980, "received_cents": 16086, "amount_cents": 22980},
+    )
+    assert ref_act is not None and ref_act.action_type == REVERSE and ref_act.amount_cents == 6894
+
+    assert plan_action(
+        "d-cross", "cross_day",
+        {"order_id": OID, "receivable_cents": 3871, "received_cents": 3871, "amount_cents": 3871},
+    ) is None
+
+
+def test_post_check_rollback_on_imbalance(tmp_path: Path) -> None:
+    """后置校验不平：事务完整回滚，余额不变、入账次数为 0、返回非空告警。"""
+    action = PendingAction.create(
+        diff_id="rb-001", order_id=OID, action_type=POST, amount_cents=100, target_ledger="gl_ledger"
+    )
+    with MockLedger(tmp_path / "rb.db") as ledger:
+        ledger.seed_account(OID, "gl_ledger", 5000)
+        res = ledger.execute(action, expected_balance_cents=5200)
+        assert res.executed is False
+        assert res.status == "rolled_back"
+        assert "post_check_failed" in res.alert
+        assert ledger.recompute_balance(OID, "gl_ledger") == 5000
+        assert ledger.execution_count(order_id=OID) == 0
+
+
+def test_assertion_idempotency_passes(tmp_path: Path) -> None:
+    assert assert_idempotency(tmp_path / "a1.db").passed is True
+
+
+def test_assertion_direction_passes() -> None:
+    assert assert_direction().passed is True
+
+
+def test_assertion_amount_exact_passes(tmp_path: Path) -> None:
+    assert assert_amount_exact(tmp_path / "a3.db").passed is True
+
+
+def test_run_all_assertions_and_render_markdown_section(tmp_path: Path) -> None:
+    """四条动作断言全部通过，且可导出为 W9 评测报告 §6 的 Markdown 表格小节。"""
+    assert assert_post_check_rollback(tmp_path / "a4.db").passed is True
+    reports = run_all_assertions(tmp_path / "suite")
+    assert len(reports) == 4
+    assert all(r.passed for r in reports)
+
+    md = render_markdown_section(reports)
+    assert "## 动作断言" in md
+    for name in ("幂等", "方向", "金额", "后置校验"):
+        assert name in md
+    assert "FAIL" not in md
