@@ -225,3 +225,12 @@
   - `actions/ledger.py` & `actions/idempotency.py`：`MockLedger.execute(..., expected_balance_cents=...)` 接入同事务内后置重算校验，不平则抛 `_PostCheckError` 触发 SQLite 事务回滚（余额与 `actions` 均还原，入账次数为 0），并在 `ActionResult.alert` 返回告警详情
   - `actions/assertions.py`：自动化实现 §7.5 四条断言（幂等 / 方向 100% / Decimal 误差=0 / 后置校验回滚告警），提供 `render_markdown_section()` 导出 W9 评测报告 §6「动作断言」Markdown 表格并支持 JSON 落盘（`data/d41_action_assertions.json`）
 - 判据对照：四条断言全绿（4/4 PASS），已接入 `tests/test_actions.py` 随全量单测自动回归
+
+## D42 · 动作层③（二次确认两段式 + 循环与动作层端到端回归，W5 收口）
+
+- 命令：`pytest tests/test_actions.py tests/test_integration.py -v`（31 passed）；`pytest -q` → **146 passed**（+3 `test_actions.py`、+2 `test_integration.py`）
+- 新增与改动：
+  - `actions/ledger.py`：`actions` 表状态约束补齐 `rejected`，新增 `submit_pending()`（只落库不改余额）/ `list_pending()` / `confirm()`（同意则单事务 `pending → executed` + 后置账平校验，不平回滚；拒绝则 `pending → rejected` 且账本零变动；已处理键重复确认保持幂等 `executed=False`）
+  - `actions/confirm.py`：封装 `run_two_phase()`（区分 `completed` / `partial_completed` / `rolled_back`）与人工确认 CLI `python -m actions.confirm`；审阅修复了盲审问题——`--key` 交互确认前必先打印含订单号、补记/冲正方向、Decimal 金额、目标账本、当前余额与诊断原因的明细卡片
+  - `tests/test_integration.py`：补齐「真实 `data/injected/` 残差单 → 诊断循环 → `plan_action` → 两段式确认/拒绝 → 账平与 5 次幂等」端到端回归
+- 判据对照：W4（诊断循环）与 W5（动作层：连提 5 次入账恒为 1 + 四条断言全过 + 二次确认两段式）判据全部达成
