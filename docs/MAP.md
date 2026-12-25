@@ -42,10 +42,12 @@
 | `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace、holdout 60 条初测、按标签重放 |
 | `agent/eval_d38.py` | D38 初测 CLI：单因 6 类 recall/exact 与双因复合 set F1，结果落盘 `data/d38_recall_stats.json` |
 | `actions/idempotency.py` | 动作层幂等键构造（`Decimal` 定长 `:.2f`）与 `PendingAction` / `ActionResult` |
-| `actions/ledger.py` | SQLite mock 账本：唯一索引幂等执行 + 精确整数分账平重算 |
+| `actions/ledger.py` | SQLite mock 账本：唯一索引幂等执行、整数分账平重算与后置不平回滚告警 |
+| `actions/planner.py` | 诊断结论 → 补记/冲正方向与精确整数分金额映射表 |
+| `actions/assertions.py` | §7.5 四条动作断言（幂等/方向/Decimal 精确/后置回滚）与报告 Markdown 小节导出 |
 | `tests/test_integration.py` | 6 类主线 + 双因复合端到端集成测试 + 3 类 holdout 开放世界预埋校验 + CLI 烟测 |
 | `tests/test_trace.py` | JSONL trace 读写、标签过滤、脱敏、重放与 holdout 统计单测 |
-| `tests/test_actions.py` | 动作层幂等键、连提 5 次入账恒为 1、重启持久幂等与账平重算单测 |
+| `tests/test_actions.py` | 动作层幂等键、连提 5 次入账恒为 1、结论映射、后置回滚与 §7.5 四条断言单测 |
 
 ## 数据流
 
@@ -80,7 +82,8 @@
 - 已完成（D39）：**holdout 初测 + JSONL trace** —— 3 类 holdout 60 条检出率 **100.0%**、弃权率 **91.67%**，
   本地 JSONL trace 三层 span + 标签过滤 + 事后重放（`128 passed`）。
 - 已完成（D40）：**动作层①** —— `actions/` 幂等键唯一索引落库 + SQLite mock 账本与整数分账平重算（`135 passed`）。
-- 未开始：动作断言集（D41）、评测框架。
+- 已完成（D41）：**动作层②** —— `actions/planner.py` 结论映射 + 后置校验回滚告警 + `actions/assertions.py` 四条断言 4/4 PASS 与报告导出（`141 passed`）。
+- 未开始：二次确认两段式与端到端回归（D42）、断点恢复与评测框架（W8）。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

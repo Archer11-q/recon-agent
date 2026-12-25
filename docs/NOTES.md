@@ -216,3 +216,12 @@
   - `actions/ledger.py`：单机 SQLite `MockLedger`，含 `ledger_accounts`（期初/当前余额分）与 `actions`（`idempotency_key TEXT NOT NULL UNIQUE` 唯一索引）；`execute()` 在单事务内先插唯一键再更新余额，捕获 `sqlite3.IntegrityError` 后回滚并原样返回上次落库结果且 `executed=False`；提供 `recompute_balance()` / `is_balanced()` 精确整数分账平重算
 - 判据对照：同一笔 pending 动作连提 5 次，mock 账本入账次数恒为 1，第 1 次 `executed=True`、第 2–5 次 `executed=False`；关库重启新建实例重提同键仍 `executed=False`，证明靠 SQLite 唯一索引而非内存判重
 - 选型口径：单机 CLI 无需独立数据库服务，`sqlite3` 零外部依赖且原生具备 ACID 事务与持久化唯一索引，SQL 封装在 `MockLedger` 内便于未来平滑替换 PostgreSQL
+
+## D41 · 动作层②（§7.5 动作断言集 + 后置校验回滚 + 报告小节导出）
+
+- 命令：`pytest tests/test_actions.py -v`（13 passed）；`pytest -q` → **141 passed**（+6）；`python -m actions.assertions --out data/d41_action_assertions.json`
+- 新增与改动：
+  - `actions/planner.py`：落地「诊断结论 → 动作方向/精确整数分金额/目标账本」唯一映射表（`installment_fee`/`combo_payment` → `POST gl_ledger`，`refund_not_posted` → `REVERSE gl_ledger`，`duplicate_charge`/`order_void` → `REVERSE payments`，`cross_day` 金额已平返回 `None`）
+  - `actions/ledger.py` & `actions/idempotency.py`：`MockLedger.execute(..., expected_balance_cents=...)` 接入同事务内后置重算校验，不平则抛 `_PostCheckError` 触发 SQLite 事务回滚（余额与 `actions` 均还原，入账次数为 0），并在 `ActionResult.alert` 返回告警详情
+  - `actions/assertions.py`：自动化实现 §7.5 四条断言（幂等 / 方向 100% / Decimal 误差=0 / 后置校验回滚告警），提供 `render_markdown_section()` 导出 W9 评测报告 §6「动作断言」Markdown 表格并支持 JSON 落盘（`data/d41_action_assertions.json`）
+- 判据对照：四条断言全绿（4/4 PASS），已接入 `tests/test_actions.py` 随全量单测自动回归
