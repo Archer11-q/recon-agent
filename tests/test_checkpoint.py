@@ -7,12 +7,13 @@
     4. 模拟进程中途 kill，重启新建 RunStore 后能识别 running 为待恢复并保留已取证/已排除快照。
 """
 
-from __future__ import annotations
-
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from actions import MockLedger, plan_action
 from agent.checkpoint import (
     RUN_ABSTAINED,
     RUN_FAILED,
@@ -21,9 +22,11 @@ from agent.checkpoint import (
     RUN_RUNNING,
     RUN_SUCCEEDED,
     RunStore,
+    resume_run,
     run_batch_with_checkpoint,
     run_with_checkpoint,
 )
+from agent.loop import CONCLUSION, run_episode
 from agent.scoring import build_params, load_config
 from tests.test_loop import CLEAN_ROW, CROSS_DAY_ROW, make_call, order, payments, refunds
 
@@ -161,3 +164,171 @@ def test_unhandled_exception_marks_run_failed(tmp_path: Path) -> None:
         assert rec.status == RUN_FAILED
         assert "RuntimeError: disk io error" in rec.error
         assert store.list_recoverable() == []
+
+
+def test_resume_continues_from_next_hop_without_repeating_sources(tmp_path: Path) -> None:
+    """D44 验收①：跑到第 2 跳后模拟 kill，重启后从第 3 跳续跑且绝不重复调用已取过的源。"""
+    db_path = tmp_path / "resume_hops.db"
+    base_call = make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0))
+
+    first_calls: list[str] = []
+
+    def call_and_kill_on_step3(source: str, args: dict) -> dict:
+        if len(first_calls) == 2:
+            # 第 1、2 跳已落盘 checkpoint，第 3 跳触发强杀
+            raise SystemExit(137)
+        first_calls.append(source)
+        return base_call(source, args)
+
+    with RunStore(db_path) as store:
+        with pytest.raises(SystemExit):
+            run_with_checkpoint(
+                store,
+                "diff-hop-01",
+                CROSS_DAY_ROW,
+                cfg=CFG,
+                params=PARAMS,
+                call=call_and_kill_on_step3,
+            )
+
+    resumed_calls: list[str] = []
+
+    def call_after_restart(source: str, args: dict) -> dict:
+        resumed_calls.append(source)
+        return base_call(source, args)
+
+    with RunStore(db_path) as restarted:
+        rec = restarted.get("diff-hop-01")
+        assert rec is not None and rec.status == RUN_RUNNING and rec.step_count == 2
+
+        ep, _ = resume_run(
+            restarted,
+            "diff-hop-01",
+            CROSS_DAY_ROW,
+            cfg=CFG,
+            params=PARAMS,
+            call=call_after_restart,
+        )
+        done = restarted.get("diff-hop-01")
+
+    assert first_calls == ["get_payments", "get_order"]
+    assert resumed_calls == ["get_refunds"]  # 零重复取证，只跑断点后的下一跳
+    assert ep.status == CONCLUSION and ep.reasons == ("cross_day",)
+    assert [step["step"] for step in ep.trace] == [1, 2, 3]
+    assert done is not None and done.status == RUN_SUCCEEDED
+
+
+def test_resume_checks_idempotency_key_and_avoids_duplicate_ledger_write(tmp_path: Path) -> None:
+    """D44 验收②：第 3 跳后已落账但进程在 finish 前被 kill，恢复时查幂等键跳过重复入账。"""
+    runs_db = tmp_path / "runs.db"
+    ledger_db = tmp_path / "ledger.db"
+    refund_row = {
+        **CROSS_DAY_ROW,
+        "entry_date": "2017-10-03 11:07:15",
+        "receivable_cents": 22980,
+        "received_cents": 16086,
+        "amount_cents": 22980,
+        "reason": "amount_mismatch",
+    }
+    base_call = make_call(
+        get_payments=payments((1, 22980), (2, -6894)),
+        get_order=order(),
+        get_refunds=refunds(6894),
+    )
+
+    with RunStore(runs_db) as store, MockLedger(ledger_db) as ledger:
+        ledger.seed_account(refund_row["order_id"], "gl_ledger", 22980)
+        store.create_pending("diff-idem-01", refund_row["order_id"])
+        store.mark_running("diff-idem-01")
+
+        # 模拟：3 跳全部完成并落盘 checkpoint，动作也已执行，但在 store.finish 前进程被 kill
+        def _kill_after_step3(snap: dict) -> None:
+            store.save_checkpoint("diff-idem-01", snap)
+            if snap["step"] == 3:
+                act = plan_action("diff-idem-01", "refund_not_posted", refund_row)
+                assert act is not None
+                assert ledger.execute(act, expected_balance_cents=16086).executed is True
+                raise SystemExit(137)
+
+        with pytest.raises(SystemExit):
+            run_episode(
+                refund_row,
+                cfg=CFG,
+                params=PARAMS,
+                call=base_call,
+                on_step=_kill_after_step3,
+            )
+
+    # 重启进程续跑：第 1~3 跳不再重跑，且恢复路径查幂等键发现已入账 → executed=False、入账次数恒为 1
+    resumed_calls: list[str] = []
+    with RunStore(runs_db) as restarted, MockLedger(ledger_db) as ledger:
+        ep, act_res = resume_run(
+            restarted,
+            "diff-idem-01",
+            refund_row,
+            cfg=CFG,
+            params=PARAMS,
+            call=lambda src, args: resumed_calls.append(src) or base_call(src, args),
+            ledger=ledger,
+            expected_balance_cents=16086,
+        )
+        assert resumed_calls == []
+        assert ep.status == CONCLUSION and ep.reasons == ("refund_not_posted",)
+        assert act_res is not None and act_res.executed is False and act_res.status == "executed"
+        assert ledger.execution_count(order_id=refund_row["order_id"]) == 1
+        assert ledger.is_balanced(refund_row["order_id"], "gl_ledger", 16086)
+        done = restarted.get("diff-idem-01")
+        assert done is not None and done.status == RUN_SUCCEEDED
+
+
+def test_real_subprocess_kill_and_resume_end_to_end(tmp_path: Path) -> None:
+    """D44 验收③：真实双进程强杀（os._exit(137)）→ 重启续跑，验证跨进程 SQLite 恢复无重复入账。"""
+    data_dir = Path("data/injected")
+    if not (data_dir / "residual.parquet").exists():
+        pytest.skip("缺少 data/injected/，跳过真实双进程验收")
+
+    oid = "21fb27ca0d5674a275138792e721612a"  # refund_not_posted 真实注入单
+    runs_db = tmp_path / "proc_runs.db"
+    ledger_db = tmp_path / "proc_ledger.db"
+    with MockLedger(ledger_db) as ledger:
+        ledger.seed_account(oid, "gl_ledger", 22980)
+
+    # 进程 1：跑到第 2 跳落盘后模拟强杀（退出码 137）
+    p1 = subprocess.run(
+        [
+            sys.executable, "-m", "agent.checkpoint",
+            "--run-id", "proc-refund-01",
+            "--order-id", oid,
+            "--data", str(data_dir),
+            "--runs-db", str(runs_db),
+            "--ledger-db", str(ledger_db),
+            "--kill-after", "2",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p1.returncode == 137
+
+    # 进程 2：重启从第 3 跳续跑至完成并执行动作（入账 1 次）
+    p2 = subprocess.run(
+        [
+            sys.executable, "-m", "agent.checkpoint",
+            "--run-id", "proc-refund-01",
+            "--order-id", oid,
+            "--data", str(data_dir),
+            "--runs-db", str(runs_db),
+            "--ledger-db", str(ledger_db),
+            "--resume",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p2.returncode == 0
+    assert "从第 3 跳续跑" in p2.stdout
+    assert "ledger_count=1" in p2.stdout
+
+    with MockLedger(ledger_db) as ledger:
+        assert ledger.execution_count(order_id=oid) == 1
+        assert ledger.is_balanced(oid, "gl_ledger", 16086)

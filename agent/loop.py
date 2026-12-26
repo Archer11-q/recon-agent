@@ -187,6 +187,7 @@ def run_episode(
         token_counter: Callable[[dict], int] = _estimate_tokens,
         source_selector: Callable[[list[Hypothesis], tuple[str, ...]], str | None] | None = None,
         on_step: Callable[[dict], None] | None = None,
+        checkpoint: dict | None = None,
 ) -> Episode:
     """跑一笔单的完整取证循环。
 
@@ -217,23 +218,48 @@ def run_episode(
     default_availability = float(cfg["default_availability"])
     selector = source_selector or (lambda ranked, tried: next_source(ranked, tried=tried))
 
-    remaining = list(HYPOTHESES)  # 未决假设
-    tried: list[str] = []  # 调过的源（按顺序）
-    availability: dict[str, float] = {}  # 源级可得性：gap 一次就打折
-    evidence: dict[str, dict] = {}
-    conclusions: list[str] = []
-    excluded: list[str] = []
-    missing: list[str] = []
-    trace: list[dict] = []
+    if checkpoint:
+        # 从断点快照还原进度：跳过已调过的证据源，直接从第 len(trace)+1 跳继续
+        remaining = [HYPOTHESIS_BY_KEY[k] for k in checkpoint.get("remaining", []) if k in HYPOTHESIS_BY_KEY]
+        tried = list(checkpoint.get("tried", []))
+        availability = {str(k): float(v) for k, v in (checkpoint.get("availability") or {}).items()}
+        evidence = dict(checkpoint.get("evidence") or {})
+        conclusions = list(checkpoint.get("conclusions", []))
+        excluded = list(checkpoint.get("excluded", []))
+        missing = list(checkpoint.get("missing", []))
+        trace = list(checkpoint.get("trace", []))
+        tokens_used = int(checkpoint.get("tokens_used", 0))
+    else:
+        remaining = list(HYPOTHESES)  # 未决假设
+        tried = []  # 调过的源（按顺序）
+        availability = {}  # 源级可得性：gap 一次就打折
+        evidence = {}
+        conclusions = []
+        excluded = []
+        missing = []
+        trace = []
+        tokens_used = 0
 
     status = ABSTAIN
     stop_reason = ""
-    tokens_used = 0
     started_at = clock()
     last_progress: tuple[str, tuple[str, ...]] | None = None
     same_progress_streak = 0
 
-    while len(trace) < step_limit:
+    # 若中断发生在最后一跳刚写完 checkpoint 之后，直接收口不再多调任何工具
+    already_done = False
+    # 已有结论或全被证伪
+    if checkpoint and not remaining:
+        status = CONCLUSION if conclusions else ABSTAIN
+        stop_reason = STOP_CONCLUDED if conclusions else STOP_ALL_REFUTED
+        already_done = True
+    # 剩余假设全部只能靠已经试过的源来判
+    elif checkpoint and conclusions and all(h.source in tried for h in remaining):
+        status = CONCLUSION
+        stop_reason = STOP_CONCLUDED
+        already_done = True
+
+    while not already_done and len(trace) < step_limit:
         if clock() - started_at > wall_limit:
             status = ABSTAIN
             stop_reason = STOP_WALL_TIMEOUT

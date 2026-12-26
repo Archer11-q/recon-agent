@@ -12,14 +12,21 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
+import pandas as pd
+
+from actions import ActionResult, MockLedger, plan_action
 from agent.loop import ABSTAIN, CONCLUSION, REJECT, Episode, run_episode
+from agent.scoring import build_params, load_config
+from tools import TOOLS, EvidenceSources, call_tool
 
 RUN_PENDING = "pending"
 RUN_RUNNING = "running"
@@ -303,3 +310,146 @@ def run_batch_with_checkpoint(
             store, run_id, row, cfg=cfg, params=params, call=call, **loop_kwargs
         )
     return results
+
+
+def _execute_action_if_needed(
+        run_id: str,
+        row: dict,
+        episode: Episode,
+        ledger: MockLedger,
+        *,
+        expected_balance_cents: int | None = None,
+) -> ActionResult | None:
+    """恢复/收口时的动作执行入口：先用幂等键查库，已执行绝不重复落账（设计 §8.1）。"""
+    if episode.status != CONCLUSION or not episode.reasons:
+        return None
+    action = plan_action(run_id, episode.reasons[0], row)
+    if action is None:
+        return None
+
+    # 恢复路径显式查库校验：已落库直接返回 executed=False，不触发重复副作用
+    existing = ledger.get_action(action.idempotency_key)
+    if existing is not None and existing.status == "executed":
+        return existing
+
+    return ledger.execute(action, expected_balance_cents=expected_balance_cents)
+
+
+def resume_run(
+        store: RunStore,
+        run_id: str,
+        row: dict,
+        *,
+        cfg: dict,
+        params: dict,
+        call: Callable[[str, dict], dict],
+        ledger: MockLedger | None = None,
+        expected_balance_cents: int | None = None,
+        **loop_kwargs: object,
+) -> tuple[Episode, ActionResult | None]:
+    """从 SQLite checkpoint 断点续跑单笔 running 状态的 run，并校验动作幂等。
+
+    - 不重头取证：直接把 rec.state 作为 checkpoint 传给 run_episode()，从下一跳继续；
+    - 动作不重复：若传入 ledger，先按幂等键查库校验，已执行则跳过落账。
+    """
+    rec = store.get(run_id)
+    if rec is None:
+        raise KeyError(f"找不到待恢复的 run：{run_id}")
+    if rec.status in TERMINAL_STATUSES:
+        raise ValueError(f"run {run_id} 已是终态 {rec.status}，无需恢复")
+
+    store.mark_running(run_id)
+    checkpoint = rec.state if rec.state else None
+    try:
+        episode = run_episode(
+            row,
+            cfg=cfg,
+            params=params,
+            call=call,
+            on_step=lambda snap: store.save_checkpoint(run_id, snap),
+            checkpoint=checkpoint,
+            **loop_kwargs,
+        )
+        action_res: ActionResult | None = None
+        if ledger is not None:
+            action_res = _execute_action_if_needed(
+                run_id, row, episode, ledger, expected_balance_cents=expected_balance_cents
+            )
+    except Exception as exc:
+        store.mark_failed(run_id, f"{type(exc).__name__}: {exc}")
+        raise
+
+    store.finish(run_id, episode)
+    return episode, action_res
+
+
+def main(argv: list[str] | None = None) -> int:
+    """跨进程断点续跑验收 CLI（支持 --kill-after N 真实强退 + --resume 重启续跑）。"""
+    parser = argparse.ArgumentParser(description="D44 断点续跑验收 CLI（设计 §8.1）")
+    parser.add_argument("--run-id", required=True, help="run_id（即 diff_id）")
+    parser.add_argument("--order-id", required=True, help="残差单号")
+    parser.add_argument("--data", type=Path, default=Path("data/injected"))
+    parser.add_argument("--runs-db", type=Path, required=True, help="RunStore SQLite 路径")
+    parser.add_argument("--ledger-db", type=Path, required=True, help="MockLedger SQLite 路径")
+    parser.add_argument("--kill-after", type=int, default=0, help="跑完第 N 跳后模拟强杀（os._exit(137)）")
+    parser.add_argument("--resume", action="store_true", help="从断点续跑并校验动作幂等")
+    args = parser.parse_args(argv)
+
+    residual = pd.read_parquet(args.data / "residual.parquet")
+    matched = residual.loc[residual["order_id"] == args.order_id]
+    if matched.empty:
+        print(f"[checkpoint] {args.order_id} 不在残差集里")
+        return 1
+    row = matched.iloc[0].to_dict()
+
+    cfg = load_config()
+    params = build_params(cfg)
+    sources = EvidenceSources(args.data)
+
+    def _call(name: str, payload: dict) -> dict:
+        return call_tool(TOOLS[name], sources, payload)
+
+    with RunStore(args.runs_db) as store, MockLedger(args.ledger_db) as ledger:
+        if args.resume:
+            rec = store.get(args.run_id)
+            before_steps = rec.step_count if rec else 0
+            ep, act = resume_run(
+                store,
+                args.run_id,
+                row,
+                cfg=cfg,
+                params=params,
+                call=_call,
+                ledger=ledger,
+            )
+            cnt = ledger.execution_count(order_id=args.order_id)
+            print(
+                f"[resume] run={args.run_id} 从第 {before_steps + 1} 跳续跑至第 {len(ep.trace)} 跳 "
+                f"status={ep.status} reasons={list(ep.reasons)} "
+                f"action_executed={act.executed if act else None} ledger_count={cnt}"
+            )
+            return 0
+
+        # 首次启动：若指定 --kill-after N，在第 N 跳落库后立刻强退进程，留下 running 状态
+        store.create_pending(args.run_id, args.order_id)
+        store.mark_running(args.run_id)
+
+        def _on_step(snap: dict) -> None:
+            store.save_checkpoint(args.run_id, snap)
+            if args.kill_after > 0 and snap["step"] >= args.kill_after:
+                print(f"[kill] 已完成第 {snap['step']} 跳并落盘 checkpoint，模拟进程强杀", flush=True)
+                os._exit(137)
+
+        ep = run_episode(row, cfg=cfg, params=params, call=_call, on_step=_on_step)
+        ledger.seed_account(args.order_id, "gl_ledger", int(row["amount_cents"]))
+        act = _execute_action_if_needed(args.run_id, row, ep, ledger)
+        store.finish(args.run_id, ep)
+        print(
+            f"[done] run={args.run_id} steps={len(ep.trace)} status={ep.status} "
+            f"action_executed={act.executed if act else None}"
+        )
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

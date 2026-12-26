@@ -250,6 +250,33 @@ class MockLedger:
         sql = f"SELECT COUNT(*) AS cnt FROM actions WHERE {' AND '.join(clauses)}"
         return int(self._conn.execute(sql, params).fetchone()["cnt"])
 
+
+    def get_action(self, idempotency_key: str) -> ActionResult | None:
+        """按幂等键只读查库（D44 断点恢复校验用：确认动作是否已落库执行）。"""
+        row = self._conn.execute(
+            """
+            SELECT idempotency_key, diff_id, order_id, action_type,
+                   amount_cents, target_ledger, status, balance_after_cents
+            FROM actions
+            WHERE idempotency_key = ?
+            """,
+            (idempotency_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        return ActionResult(
+            idempotency_key=str(row["idempotency_key"]),
+            diff_id=str(row["diff_id"]),
+            order_id=str(row["order_id"]),
+            action_type=str(row["action_type"]),
+            amount_cents=int(row["amount_cents"]),
+            target_ledger=str(row["target_ledger"]),
+            executed=False,
+            status=str(row["status"]),
+            balance_cents=int(row["balance_after_cents"]),
+        )
+
+
     def submit_pending(self, action: PendingAction) -> ActionResult:
         """两段式第一段：仅把动作落库为 pending，绝不改动账本余额，等待人工确认。"""
         now = datetime.now(timezone.utc).isoformat()
