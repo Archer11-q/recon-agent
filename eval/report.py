@@ -1,0 +1,172 @@
+"""评测报告骨架渲染器（严格对齐设计文档 §7.7 九节模板）。
+
+第 0 节自动写入 seed / 模型 / 温度 / git commit / 配置快照；
+已具备实测数据的节直接填入本次统计与既有 prematch_stats.json，
+待 W9 全量评测补齐的节（如 risk-coverage、全局每万笔口径）保留清晰占位。
+"""
+
+from __future__ import annotations
+
+import subprocess
+from datetime import datetime
+
+
+def get_git_commit() -> str:
+    """获取当前仓库短 commit hash；非 git 环境返回 unknown。"""
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _fmt_pct(val: float | None) -> str:
+    return "-" if val is None else f"{val:.2%}"
+
+
+def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 30) -> str:
+    """按设计 §7.7 生成完整 0–9 节 Markdown 报告骨架。"""
+    meta = stats["meta"]
+    summary = stats["summary"]
+    l2 = summary["l2"]
+    by_group = summary["by_group"]
+    prematch = stats.get("prematch") or {}
+    cost = summary["cost_latency"]
+    stages = summary["failure_by_stage"]
+
+    lines: list[str] = [
+        "# 支付对账差异诊断 Agent · 评测报告（骨架）",
+        "",
+        "## 0. 本次运行的配置",
+        "",
+        f"- **生成时间**：`{meta['generated_at']}`",
+        f"- **代码 commit**：`{meta['git_commit']}`",
+        f"- **数据目录**：`{meta['data_dir']}`",
+        f"- **随机种子（seed）**：`{meta['seed']}`",
+        f"- **抽样规模**：`{meta['sample_requested']}`（实测残差样本 `n = {summary['total_residual']}`）",
+        f"- **模型 / 判定器**：`{meta['model']}`",
+        f"- **温度（temperature）**：`{meta['temperature']}`",
+        f"- **禁用证据源（disabled_sources）**：`{meta['disabled_sources']}`",
+        "",
+        "## 1. 数据画像（本次评测样本分布）",
+        "",
+        "| 分层 | 样本数 n | 结论数 | 弃权数 | 弃权率 | 拒绝数 |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+
+    for grp, item in by_group.items():
+        lines.append(
+            f"| `{grp}` | {item['n']} | {item['concluded']} | {item['abstain']} | "
+            f"{_fmt_pct(item['abstain_rate'])} | {item['reject']} |"
+        )
+
+    lines.extend([
+        "",
+        "## 2. L1 预匹配：消除率、漏匹配率、假对平数",
+        "",
+        f"- **总单数**：`{prematch.get('total', '待回填')}`",
+        f"- **对平 / 残差**：`{prematch.get('matched', '待回填')}` / `{prematch.get('residual', '待回填')}`",
+        f"- **消除率**：`{_fmt_pct(prematch.get('elimination_rate'))}`（来源：`prematch_stats.json`）",
+        "- **预匹配漏匹配率**：`待 W9 预匹配器盲区专项评测回填`",
+        "- **假对平数**：`待 W9 抽查汇总回填`（基线 D23 抽查 0/20）",
+        "",
+        "## 3. L2 残差集：precision / recall / 弃权率",
+        "",
+        f"- **L2 Precision**（分母 = 有真值样本中判有结论单数）："
+        f"`{_fmt_pct(l2['precision'])}`（`{l2['precision_num']}/{l2['precision_den']}`）",
+        f"- **L2 Recall**（分母 = 残差集内真实注入差异单数）："
+        f"`{_fmt_pct(l2['recall'])}`（`{l2['recall_num']}/{l2['recall_den']}`）",
+        f"- **残差集弃权率**（分母 = 全部评测残差单数，超时计弃权）："
+        f"`{_fmt_pct(l2['abstain_rate'])}`（`{l2['abstain']}/{summary['total_residual']}`）",
+        "",
+        "## 4. risk–coverage 表（占位，待 W9 置信度分箱与 Wilson 区间回填）",
+        "",
+        "| 分层 | n | risk@80% | coverage@5%risk | 95% Wilson 区间 |",
+        "|---|---:|---|---|---|",
+        "| 含长尾特征 | 待填 | 待填 | 待填 | 待填 |",
+        "| 不含长尾特征 | 待填 | 待填 | 待填 | 待填 |",
+        "",
+        "## 5. 复合故障分层表",
+        "",
+        "| 场景 | 样本数 n | 结论覆盖 | Exact | Avg Set F1 | 弃权率 |",
+        "|---|---:|---:|---:|---:|---:|",
+    ])
+
+    for label, key in (
+            ("单因素", "single"),
+            ("双因素", "compound_double"),
+            ("三因素", "compound_triple"),
+    ):
+        g = by_group[key]
+        f1_str = "-" if g["avg_set_f1"] is None else f"{g['avg_set_f1']:.4f}"
+        lines.append(
+            f"| {label} | {g['n']} | {g['concluded']} | {g['exact_hit']} | {f1_str} | {_fmt_pct(g['abstain_rate'])} |"
+        )
+    lines.append("| 系统故障（拔源） | 600 | 200 | - | - | 66.67%（0 崩溃，来源 `data/d46_fault_drill_stats.json`） |")
+
+    lines.extend([
+        "",
+        "## 6. L3 动作断言结果",
+        "",
+        "- 4/4 PASS（幂等 / 方向 / Decimal 精度 / 后置校验回滚），详见 `data/d41_action_assertions.json`（W9 全量汇总时自动嵌入表格）。",
+        "",
+        "## 7. 成本与延迟",
+        "",
+        f"- **总 token 消耗**：`{cost['total_tokens']}`",
+        f"- **tokens per residual**：`{cost['tokens_per_residual']}`",
+        f"- **tokens per resolved**：`{cost['tokens_per_resolved'] if cost['tokens_per_resolved'] is not None else '-'}`",
+        f"- **P95 端到端延迟**：`{cost['p95_elapsed_s']}s`",
+        "",
+        "## 8. 全局口径：每万笔误报 / 漏报（占位，待 W9 按真实基底率回填）",
+        "",
+        "- **每万笔误报**：`待 W9 全量评测回填`",
+        "- **每万笔漏报（含 L1 盲区）**：`待 W9 全量评测回填`",
+        "",
+        "## 9. 失败用例清单（按环节归因）",
+        "",
+        f"- 归因汇总：取证 `{stages['取证']}` / 判定 `{stages['判定']}` / 剪枝 `{stages['剪枝']}` / 动作 `{stages['动作']}`（共 `{len(failures)}` 条失败用例）",
+        "",
+        "| order_id | 分层 | 归因环节 | 期望原因 | 预测原因 | 出口/终止原因 | 说明 |",
+        "|---|---|---|---|---|---|---|",
+    ])
+
+    if not failures:
+        lines.append("| - | - | - | - | - | - | 本次抽样无失败用例 |")
+    else:
+        for item in failures[:max_failure_rows]:
+            exp_s = ", ".join(item["expected_reasons"]) or "(期望弃权)"
+            pred_s = ", ".join(item["predicted_reasons"]) or "(无)"
+            lines.append(
+                f"| `{item['order_id'][:10]}` | `{item['sample_group']}` | **{item['failure_stage']}** | "
+                f"{exp_s} | {pred_s} | `{item['status']}/{item['stop_reason']}` | {item['failure_detail']} |"
+            )
+        if len(failures) > max_failure_rows:
+            lines.append(f"\n> 仅展示前 {max_failure_rows} 条，完整 {len(failures)} 条失败用例见 JSON 产物。")
+
+    return "\n".join(lines) + "\n"
+
+
+def build_meta(
+        *,
+        data_dir: str,
+        seed: int,
+        sample_requested: int,
+        model: str,
+        temperature: float,
+        disabled_sources: list[str],
+) -> dict:
+    """构造报告第 0 节配置元信息。"""
+    return {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "git_commit": get_git_commit(),
+        "data_dir": data_dir,
+        "seed": seed,
+        "sample_requested": sample_requested,
+        "model": model,
+        "temperature": temperature,
+        "disabled_sources": list(disabled_sources),
+    }
