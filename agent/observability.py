@@ -80,8 +80,10 @@ class LangfuseExporter:
         tools_by_step = {s["step"]: s for s in spans if s["span_type"] == "tool_call"}
         llms_by_step = {s["step"]: s for s in spans if s["span_type"] == "llm_call"}
 
-        # 兼容 Langfuse SDK v3/v4（OpenTelemetry 上下文管理器）与 v2（trace/span 对象）
-        if hasattr(self._client, "start_as_current_span"):
+        # 兼容 Langfuse SDK v5（start_as_current_observation）、v3/v4 与 v2
+        if hasattr(self._client, "start_as_current_observation"):
+            self._export_v5(run_id, row, run_span, steps, tools_by_step, llms_by_step)
+        elif hasattr(self._client, "start_as_current_span"):
             self._export_v3(run_id, row, run_span, steps, tools_by_step, llms_by_step)
         else:
             self._export_v2(run_id, row, run_span, steps, tools_by_step, llms_by_step)
@@ -94,6 +96,82 @@ class LangfuseExporter:
             run_id=run_id,
             detail=f"steps={len(steps)}, tokens={run_span['tokens_used']}, tags={run_span['tags']}",
         )
+
+    def _export_v5(
+            self,
+            run_id: str,
+            row: dict,
+            run_span: dict,
+            steps: list[dict],
+            tools_by_step: dict[int, dict],
+            llms_by_step: dict[int, dict],
+    ) -> None:
+        """Langfuse SDK v5 上报：使用 start_as_current_observation + propagate_attributes。"""
+        from contextlib import nullcontext
+
+        try:
+            from langfuse import propagate_attributes
+            attr_ctx = propagate_attributes(
+                user_id=mask_customer_id(row.get("customer_id")),
+                tags=run_span["tags"],
+                trace_name=f"recon-run:{run_id}",
+            )
+        except Exception:
+            attr_ctx = nullcontext()
+
+        customer_hash = mask_customer_id(row.get("customer_id"))
+        with attr_ctx:
+            with self._client.start_as_current_observation(
+                name=f"recon-run:{run_id}",
+                as_type="agent",
+                input={"order_id": run_span["order_id"], "prematch_reason": run_span["prematch_reason"]},
+                metadata={"run_id": run_id, "customer_hash": customer_hash, "tags": run_span["tags"]},
+            ) as root:
+                for st in steps:
+                    step_no = st["step"]
+                    tool = tools_by_step.get(step_no, {})
+                    llm = llms_by_step.get(step_no, {})
+                    with self._client.start_as_current_observation(
+                        name=f"step-{step_no}",
+                        as_type="span",
+                        input={"scores": st["scores"]},
+                        metadata={"tags": st["tags"], "elapsed_s": st["elapsed_s"]},
+                    ) as step_obs:
+                        with self._client.start_as_current_observation(
+                            name=f"tool_call:{tool.get('tool', st['source'])}",
+                            as_type="tool",
+                            input=tool.get("args", {}),
+                            output={"tool_status": tool.get("tool_status")},
+                            metadata={"tool_status": tool.get("tool_status"), "tags": tool.get("tags", [])},
+                        ):
+                            pass
+
+                        step_tokens = int(llm.get("step_tokens", 0))
+                        with self._client.start_as_current_observation(
+                            name=f"llm_call:step-{step_no}",
+                            as_type="generation",
+                            model=llm.get("model", "rule-judge-v1"),
+                            input=llm.get("input", {}),
+                            output=llm.get("output", {}),
+                            usage_details={
+                                "input": step_tokens,
+                                "output": 0,
+                                "total": step_tokens,
+                            },
+                        ):
+                            pass
+
+                        step_obs.update(
+                            output={"verdicts": st["verdicts"], "remaining": st["remaining"], "excluded": st["excluded"]}
+                        )
+                root.update(
+                    output={
+                        "status": run_span["status"],
+                        "stop_reason": run_span["stop_reason"],
+                        "reasons": run_span["reasons"],
+                        "tokens_used": run_span["tokens_used"],
+                    }
+                )
 
     def _export_v3(
             self,

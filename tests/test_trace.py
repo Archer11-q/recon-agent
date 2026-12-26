@@ -222,6 +222,8 @@ def test_export_episode_falls_back_to_jsonl_without_keys(tmp_path: Path, monkeyp
     """未配置 LANGFUSE_* 环境变量时自动降级本地 JSONL，不抛异常。"""
     monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    # 屏蔽本地真实 .env，防止单测误连外部 Langfuse
+    monkeypatch.setattr("agent.observability.load_dotenv_file", lambda *_a, **_kw: None)
     ep = run_episode(CROSS_DAY_ROW, cfg=CFG, params=PARAMS, call=make_call())
     fallback = tmp_path / "fallback.jsonl"
 
@@ -251,6 +253,7 @@ def test_export_episode_falls_back_to_pretty_json_dict(tmp_path: Path, monkeypat
 
     monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    monkeypatch.setattr("agent.observability.load_dotenv_file", lambda *_a, **_kw: None)
     ep = run_episode(
         CROSS_DAY_ROW,
         cfg=CFG,
