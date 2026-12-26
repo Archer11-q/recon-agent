@@ -75,22 +75,6 @@ def episode_to_run_status(episode_status: str) -> str:
         return RUN_REJECTED
     raise ValueError(f"未知的 Episode 状态：{episode_status!r}")
 
-
-@dataclass(frozen=True)
-class RunRecord:
-    """SQLite 中单笔 run 的只读快照。"""
-
-    run_id: str
-    order_id: str
-    status: str
-    step_count: int
-    state: dict
-    result: dict | None
-    error: str
-    created_at: str
-    updated_at: str
-
-
 @dataclass(frozen=True)
 class RunRecord:
     """SQLite 中单笔 run 的只读快照。"""
