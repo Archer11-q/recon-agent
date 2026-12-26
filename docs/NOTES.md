@@ -242,3 +242,13 @@
   - `agent/loop.py`：`run_episode()` 增加可选每步回调 `on_step`，每轮取证与剪枝后吐出可序列化进度快照（`step` / `remaining` / `tried` / `availability` / `evidence` / `conclusions` / `excluded` / `missing` / `trace` / `tokens_used`）
   - `agent/checkpoint.py`：落地设计 §8.1 状态机 `pending → running → (succeeded | abstained | rejected | failed)`（`abstained`/`rejected` 均不判为 `failed`）；以自建 SQLite `RunStore`（`runs` 表）为唯一 source of truth，不引入额外框架双写打架；提供 `run_with_checkpoint()` / `run_batch_with_checkpoint()` 与 `list_recoverable()`
 - 判据对照：批量跑残差单时每笔 `run_id = diff_id` 的状态与进度均持久落库可查；模拟中途强杀（`SystemExit` 不走 `except Exception`）关库重启后，`list_recoverable()` 精准识别 `running` 状态为待恢复且保留中断前已取证/已排除快照
+
+## D44 · 断点续跑验收（checkpoint 续跑 + 恢复路径幂等校验 + 跨进程强杀测试）
+
+- 命令：`pytest tests/test_checkpoint.py -v`（8 passed）；`pytest -q` → **154 passed**（+3）
+- 新增与改动：
+  - `agent/loop.py`：`run_episode()` 增加可选 `checkpoint` 参数，直接从快照还原 `remaining` / `tried` / `availability` / `evidence` / `conclusions` / `excluded` / `missing` / `trace` / `tokens_used`，跳过已试源从下一跳续跑；若中断发生在最后一跳刚写完 checkpoint 之后，直接收口不再重复调用任何工具
+  - `actions/ledger.py`：新增只读查询 `get_action(idempotency_key)`，供恢复路径显式核查动作是否已落库
+  - `agent/checkpoint.py`：新增 `resume_run()`（加载 `running` 快照续跑 + 恢复路径先按幂等键查 `MockLedger`，已执行返回 `executed=False` 不重复落账）与跨进程验收 CLI `python -m agent.checkpoint`（`--kill-after N` 触发 `os._exit(137)`，`--resume` 重启续跑）
+- 判据对照：3 条 D44 验收测试全绿——① 第 2 跳后强杀重启只跑第 3 跳、零重复取证；② 动作已入账但未 `finish` 被杀，恢复查幂等键跳过重复落账、入账次数恒为 1；③ 真实双进程（`subprocess` 退出码 137 + 重启 `--resume`）跨进程 SQLite 续跑账平且无重复副作用
+- 坑：`run_with_checkpoint()` 内部已绑定 `on_step`，单测里需自定义 `on_step` 模拟强杀时应直接调 `run_episode()`，避免 `multiple values for keyword argument 'on_step'`
