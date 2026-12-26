@@ -262,3 +262,25 @@
   - `agent/run.py`：单笔诊断新增 `--langfuse` 开关接入 `export_episode()`
   - `requirements.txt`：安装并锁定 `langfuse` 依赖（`uv pip install langfuse`）
 - 判据对照：假 Langfuse client 离线单测 100% 校验三层调用树、每步 `usage_details` token、客户 ID 脱敏与 `flush()`；无 key 自动降级 `.json` 缩进 dict 与 `.jsonl` 均全绿
+
+## D46 · 全链路打点补全与系统故障演练
+
+- 命令：`pytest -q`（**162 passed**，+4 `test_trace.py`）；
+  `python -m agent.run --fault-drill --disable-source get_payments --per-type 0 --trace data/d46_fault_drill_traces.jsonl --out data/d46_fault_drill_stats.json`；
+  `python -m agent.run --replay data/d46_fault_drill_traces.jsonl --tag abstain --limit 2`
+- 新增与改动：
+  - `configs/agent.yaml` & `tools/sources.py`：新增 `disabled_sources: []`（默认空，基线零变化）；`EvidenceSources` 支持配置级拔源，命中禁用源时返回符合 `GAP_SCHEMA` 的 `gap("table_missing", ...)`，绝不抛异常
+  - `agent/observability.py`：`llm_call` generation 透传 `metadata.tags`，弃权单 `root.output` 补齐 `handoff_context`，`episode_to_tree_dict()` 补齐 `source` / `basis`
+  - `agent/trace.py`：`load_trace()` 统一兼容 `.jsonl` 与 D45 缩进 dict `.json` 降级文件，`replay_run()` 每轮输出 `step_tokens` / `elapsed_s` / 步级 `tags`
+  - `agent/run.py`：新增 `--fault-drill` / `--disable-source` 系统故障演练对比模式，统计落盘 `data/d46_fault_drill_stats.json`
+- **系统故障演练对比（600 条单因，seed=42，拔掉 `get_payments`，来源 `data/d46_fault_drill_stats.json`，W9 报告 §7.4「系统故障」行数据来源）**：
+
+  | 场景 | 工程指标（崩溃数） | 质量指标（结论覆盖率） | 弃权率 | 说明 |
+  |---|---|---|---|---|
+  | 正常基线（`disabled=[]`） | **0 / 600** | 547 / 600（**91.17%**） | 53 / 600（**8.83%**） | `sources_exhausted` 53（分期 48 + 重复 5） |
+  | 拔源故障（`disabled=[get_payments]`） | **0 / 600** | 200 / 600（**33.33%**） | 400 / 600（**66.67%**） | 依赖 `get_payments` 的 4 类（400 笔）100% 安全转弃权；不依赖的 `order_void`（100）与 `refund_not_posted`（100）仍 100% 正常收口 |
+  | 变化量（故障 − 正常） | 0 | **−57.84 pp** | **+57.84 pp** | 「不崩」与「跑得好」分开报，符合设计 §7.4 |
+
+- 判据对照：
+  1. 全链路 `gap` / `abstain` / `retry` / `degraded` 标签补齐且离线单测全覆盖；`--replay --tag abstain` 在 1 秒内定位弃权单完整轨迹（每轮打分、工具入参/状态、token/耗时、判定依据、缺证据与建议查），同时兼容 `.jsonl` 与 `.json` 降级文件；
+  2. 拔掉 `get_payments` 演练 600 笔 **0 崩溃**，弃权率由 8.83% 升至 66.67%，对比数字已固化落盘。

@@ -33,15 +33,15 @@
 | `injector/generate.py` | 6 主线 + 3 holdout + 复合注入 → `data/injected/` + `manifest.jsonl` |
 | `injector/verify.py` | 清单校验：哈希 / 样本量 / 字段 |
 | `tools/schema.py` | 证据源工具的入参 / 出参 JSON Schema |
-| `tools/sources.py` | 证据源实现（`get_order` / `get_payments`）+ gap 失败语义 |
+| `tools/sources.py` | 证据源实现（5 源）+ gap 失败语义 + `disabled_sources` 配置级拔源 |
 | `tools/registry.py` | 工具元数据（成本等级）+ 参数校验的唯一调用边界 |
 | `agent/hypotheses.py` | 6 类假设的可执行判定条件（support / refute / unknown） |
 | `agent/scoring.py` | 取证排序：`score_all` / `rank`（先验增益 × 可得性 / 成本等级） |
 | `agent/loop.py` | 诊断循环：一次一源取证 → 判定 → 剪枝、三级出口、四道刹车、`on_step`/`checkpoint` 断点续跑，含单笔 CLI |
 | `agent/checkpoint.py` | §8.1 run 状态机 + SQLite `RunStore`、`resume_run` 断点续跑与幂等校验、跨进程强杀验收 CLI |
-| `agent/trace.py` | 本地 JSONL trace：`run`/`step`/`tool_call`/`llm_call` 层级、必填标签、脱敏、过滤与事后重放 |
-| `agent/observability.py` | Langfuse 可观测导出层（兼容 v3/v4/v2，自动降级缩进 dict `.json` 或 `.jsonl`） |
-| `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace/`--langfuse`、holdout 60 条初测、按标签重放 |
+| `agent/trace.py` | 本地 trace：`run`/`step`/`tool_call`/`llm_call` 层级、4 类必填标签、脱敏、兼容 `.jsonl`/`.json` 过滤与事后重放 |
+| `agent/observability.py` | Langfuse 可观测导出层（兼容 v5/v3/v4/v2，透传标签与弃权上下文，自动降级缩进 dict `.json` 或 `.jsonl`） |
+| `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace/`--langfuse`、holdout 60 条初测、`--fault-drill` 拔源故障演练、按标签重放 |
 | `agent/eval_d38.py` | D38 初测 CLI：单因 6 类 recall/exact 与双因复合 set F1，结果落盘 `data/d38_recall_stats.json` |
 | `actions/idempotency.py` | 动作层幂等键构造（`Decimal` 定长 `:.2f`）与 `PendingAction` / `ActionResult` |
 | `actions/ledger.py` | SQLite mock 账本：唯一索引幂等执行、只读 `get_action`、两段式 pending/confirm/reject、账平重算与后置回滚 |
@@ -91,7 +91,8 @@
 - 已完成（D43）：**run 状态机 + checkpoint** —— `agent/checkpoint.py` SQLite `RunStore` 持久化与 kill 后 `running` 待恢复识别（`151 passed`）。
 - 已完成（D44）：**断点续跑验收** —— `checkpoint` 续跑零重复取证 + 恢复路径幂等键查库 + 真实双进程强杀续跑测试（`154 passed`）。
 - 已完成（D45）：**Langfuse 可观测接入** —— `run > step > tool_call / llm_call` 调用树上报 + 缩进 dict `.json` 平滑降级（`158 passed`）。
-- 未开始：全链路打点与系统故障演练（D46）、评测框架（D47–D48）。
+- 已完成（D46）：**全链路打点补全 + 系统故障演练** —— `gap`/`abstain`/`retry`/`degraded` 标签补全与 `.jsonl`/`.json` 秒级重放、`disabled_sources` 拔掉 `get_payments` 600 笔 0 崩溃（弃权率 8.83%→66.67%，`162 passed`）。
+- 未开始：评测框架（D47–D48）。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 
