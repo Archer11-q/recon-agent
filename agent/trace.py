@@ -151,15 +151,52 @@ def write_trace(path: Path, spans: list[dict], *, append: bool = True) -> None:
 
 
 def load_trace(path: Path) -> list[dict]:
-    """读取 JSONL trace 文件。"""
+    """读取 trace 文件：同时兼容标准 .jsonl 与 Langfuse 降级生成的缩进 dict .json。"""
     if not path.exists():
         raise FileNotFoundError(f"找不到 trace 文件：{path}")
-    return [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
 
+    if path.suffix.lower() == ".json":
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            return parsed
+        if isinstance(parsed, dict):
+            records: list[dict] = []
+            for run_id, node in parsed.items():
+                if not isinstance(node, dict):
+                    continue
+                run_rec = {k: v for k, v in node.items() if k != "steps_detail"}
+                run_rec.setdefault("span_type", "run")
+                run_rec.setdefault("run_id", run_id)
+                for st in node.get("steps_detail") or []:
+                    tool = st.get("tool_call") or {}
+                    llm = st.get("llm_call") or {}
+                    if tool:
+                        records.append(tool)
+                    if llm:
+                        records.append(llm)
+                    records.append({
+                        "span_type": "step",
+                        "run_id": run_rec["run_id"],
+                        "order_id": run_rec.get("order_id", ""),
+                        "step": st["step"],
+                        "scores": st.get("scores", {}),
+                        "source": st.get("source") or tool.get("tool", ""),
+                        "verdicts": st.get("verdicts", {}),
+                        "basis": st.get("basis") or (llm.get("output") or {}).get("basis", {}),
+                        "remaining": st.get("remaining", []),
+                        "excluded": st.get("excluded", []),
+                        "step_tokens": st.get("step_tokens", 0),
+                        "tokens_used": st.get("tokens_used", 0),
+                        "elapsed_s": st.get("elapsed_s", 0.0),
+                        "tags": st.get("tags", []),
+                    })
+                records.append(run_rec)
+            return records
+
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 def filter_runs_by_tag(records: list[dict], tag: str) -> list[str]:
     """按标签筛选命中的 run_id（如 tag='abstain' / 'gap' / 'degraded'）。"""
@@ -196,9 +233,12 @@ def replay_run(records: list[dict], run_id: str) -> str:
     for step in steps:
         tool = tool_by_step.get(step["step"], {})
         scores = "，".join(f"{k}={v}" for k, v in step.get("scores", {}).items())
+        step_tags = step.get("tags") or []
+        tag_str = f" | tags={step_tags}" if step_tags else ""
         lines.append(
             f"第 {step['step']} 轮：调用 {step['source']}({tool.get('args', {})}) "
-            f"→ status={tool.get('tool_status', 'unknown')}"
+            f"→ status={tool.get('tool_status', 'unknown')} "
+            f"| tokens=+{step.get('step_tokens', 0)} | {step.get('elapsed_s', 0.0):.3f}s{tag_str}"
         )
         if scores:
             lines.append(f"    打分：{scores}")

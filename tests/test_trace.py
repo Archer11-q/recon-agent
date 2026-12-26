@@ -13,7 +13,7 @@ import pytest
 
 from agent.loop import run_episode
 from agent.observability import export_episode
-from agent.run import evaluate_holdout, main as run_main
+from agent.run import evaluate_holdout, main as run_main, run_fault_drill
 from agent.scoring import build_params, load_config
 from agent.trace import (
     episode_to_spans,
@@ -24,6 +24,7 @@ from agent.trace import (
     write_trace,
 )
 from tests.test_loop import CLEAN_ROW, CROSS_DAY_ROW, GAP, make_call, order, payments, refunds
+from tools import TOOLS, EvidenceSources, call_tool
 
 CFG = load_config()
 PARAMS = build_params(CFG)
@@ -272,3 +273,103 @@ def test_export_episode_falls_back_to_pretty_json_dict(tmp_path: Path, monkeypat
     assert len(node["steps_detail"]) == 3
     assert node["steps_detail"][0]["tool_call"]["tool"] == "get_payments"
     assert node["steps_detail"][0]["llm_call"]["step_tokens"] > 0
+
+
+def test_retry_tag_and_abstain_handoff_in_trace_and_langfuse() -> None:
+    """D46：重复选同一源触发 retry/degraded/abstain 标签，且 Langfuse 透传 tags 与 handoff_context。"""
+    ep = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        no_progress_rounds=2,
+        source_selector=lambda _ranked, _tried: "get_payments",
+        call=make_call(get_payments=GAP),
+    )
+    spans = episode_to_spans("r-retry", CROSS_DAY_ROW, ep)
+    assert filter_runs_by_tag(spans, "retry") == ["r-retry"]
+    assert filter_runs_by_tag(spans, "gap") == ["r-retry"]
+    assert filter_runs_by_tag(spans, "abstain") == ["r-retry"]
+    assert filter_runs_by_tag(spans, "degraded") == ["r-retry"]
+
+    fake = _FakeLangfuseV3()
+    export_episode("r-retry", CROSS_DAY_ROW, ep, use_langfuse=True, client=fake)
+    gens = [ev for ev in fake.events if ev["kind"] == "generation"]
+    assert "retry" in gens[1]["init"]["metadata"]["tags"]
+    root_out = fake.events[0]["updates"][0]["output"]
+    assert "handoff_context" in root_out and root_out["handoff_context"]["missing_evidence"]
+
+
+def test_replay_supports_pretty_json_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """D46：降级写入的 .json 缩进 dict 同样支持 --replay --tag abstain 秒级定位。"""
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    monkeypatch.setattr("agent.observability.load_dotenv_file", lambda *_a, **_kw: None)
+
+    ep = run_episode(CROSS_DAY_ROW, cfg=CFG, params=PARAMS, call=make_call())
+    fb = tmp_path / "fallback.json"
+    export_episode("fb-abstain-01", CROSS_DAY_ROW, ep, use_langfuse=True, fallback_jsonl=fb)
+
+    code = run_main(["--replay", str(fb), "--tag", "abstain"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "run=fb-abstain-01" in out
+    assert "出口：弃权" in out
+    assert "建议查：" in out
+
+
+def test_disabled_source_returns_schema_valid_gap(tmp_path: Path) -> None:
+    """D46：配置拔源后工具返回合法 gap(table_missing)，绝不抛异常。"""
+    sources = EvidenceSources(tmp_path, disabled_sources=["get_payments"])
+    res = call_tool(TOOLS["get_payments"], sources, {"order_id": "a" * 32})
+    assert res["status"] == "gap"
+    assert res["reason"] == "table_missing"
+    assert "已通过配置禁用" in res["what_is_missing"]
+
+
+def test_fault_drill_increases_abstain_without_crashing(tmp_path: Path) -> None:
+    """D46：拔掉 get_payments 后 0 崩溃，且弃权率高于正常基线。"""
+    oid1, oid2 = "1" * 32, "2" * 32
+    pd.DataFrame([
+        {
+            "order_id": oid1, "order_status": "delivered", "order_date": "2018-01-01 00:00:00",
+            "customer_id": "c1", "n_items": 1, "has_items": True, "receivable_cents": 3871,
+        },
+        {
+            "order_id": oid2, "order_status": "canceled", "order_date": "2018-01-01 00:00:00",
+            "customer_id": "c2", "n_items": 1, "has_items": True, "receivable_cents": 3871,
+        },
+    ]).to_parquet(tmp_path / "orders.parquet", index=False)
+    pd.DataFrame([
+        {"order_id": oid1, "pay_date": "2018-01-01 00:00:00", "n_payments": 1, "has_payment": True, "received_cents": 3871},
+        {"order_id": oid2, "pay_date": "2018-01-01 00:00:00", "n_payments": 1, "has_payment": True, "received_cents": 3871},
+    ]).to_parquet(tmp_path / "payments.parquet", index=False)
+    pd.DataFrame([
+        {"order_id": oid1, "payment_sequential": 1, "payment_type": "credit_card", "payment_installments": 1, "value_cents": 3871},
+        {"order_id": oid2, "payment_sequential": 1, "payment_type": "credit_card", "payment_installments": 1, "value_cents": 3871},
+    ]).to_parquet(tmp_path / "payment_lines.parquet", index=False)
+
+    residual_by_id = pd.DataFrame([
+        {**CROSS_DAY_ROW, "order_id": oid1},
+        {**CLEAN_ROW, "order_id": oid2, "reason": "status_void", "order_status": "canceled"},
+    ]).set_index("order_id", drop=False)
+    manifest = [
+        {"order_id": oid1, "type": "cross_day", "is_holdout": False, "is_compound": False},
+        {"order_id": oid2, "type": "order_void", "is_holdout": False, "is_compound": False},
+    ]
+
+    summary, spans = run_fault_drill(
+        manifest,
+        residual_by_id,
+        data_dir=tmp_path,
+        cfg=CFG,
+        params=PARAMS,
+        disable_sources=["get_payments"],
+        per_type=0,
+        seed=42,
+    )
+    assert summary["normal"]["crashes"] == 0
+    assert summary["fault"]["crashes"] == 0
+    assert summary["fault"]["abstain_rate"] > summary["normal"]["abstain_rate"]
+    assert len(filter_runs_by_tag(spans, "abstain")) == summary["fault"]["abstain"]

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 import pandas as pd
@@ -66,11 +67,25 @@ class EvidenceSources:
     单测直接传 tmp 目录，不依赖真实数据。
     """
 
-    def __init__(self, data_dir: Path | str = "data", *, cache: bool = False) -> None:
+    def __init__(
+        self,
+        data_dir: Path | str = "data",
+        *,
+        cache: bool = False,
+        disabled_sources: Iterable[str] = (),
+    ) -> None:
         self.data_dir = Path(data_dir)
         # 批量评测（600+ 笔）时开启表级缓存，避免每笔重复读 10 万行 parquet；单笔/单测默认关闭
         self._cache_enabled = cache
         self._table_cache: dict[str, tuple[pd.DataFrame | None, dict | None]] = {}
+        # 系统故障演练（设计 §7.4）：被拔掉的源统一走标准 gap 语义，绝不抛异常
+        self.disabled_sources: frozenset[str] = frozenset(disabled_sources)
+
+    def _disabled_gap(self, source_name: str) -> dict | None:
+        """若该证据源已被配置禁用，返回符合 GAP_SCHEMA 的 table_missing 缺口。"""
+        if source_name in self.disabled_sources:
+            return gap("table_missing", f"证据源 {source_name} 不可用（已通过配置禁用）")
+        return None
 
     def _read(self, name: str, columns: list[str]) -> tuple[pd.DataFrame | None, dict | None]:
         """读表并校验必需列；任何"读不到"都转成缺口，不让异常漏出去。"""
@@ -102,6 +117,8 @@ class EvidenceSources:
         订单存在即返回 ok，即使 receivable_cents 为 null —— 那是"无 items 明细"
         这条证据本身，不是证据拿不到。缺的是明细，不是订单。
         """
+        if g := self._disabled_gap("get_order"):
+            return g
         df, g = self._read("orders", ORDER_COLUMNS)
         if g:
             return g
@@ -130,6 +147,8 @@ class EvidenceSources:
         空 → 缺口（设计文档 §6：空 → missing_evidence）。这里用 row_missing 表达
         "支付表里没有这单的收款"，比再造一个 no_payment 码更好对账。
         """
+        if g := self._disabled_gap("get_payments"):
+            return g
         view, g = self._read("payments", PAYMENT_COLUMNS)
         if g:
             return g
@@ -174,6 +193,8 @@ class EvidenceSources:
         兜底会把"没有商品行"伪装成"商品侧齐全"，缺口就查不出来了。
         Agent 会误以为商品侧是齐的。
         """
+        if g := self._disabled_gap("get_items_total"):
+            return g
         items, g = self._read("order_items", ITEM_COLUMNS)
         if g:
             return g
@@ -201,6 +222,8 @@ class EvidenceSources:
         基线里根本没有退款表（Olist 无退款数据，全来自注入），所以"表不存在"是
         合法缺口；表在但该单没退款，同样算缺口（设计文档 §6：表空 → missing_evidence）。
         """
+        if g := self._disabled_gap("get_refunds"):
+            return g
         refunds, g = self._read("refunds", REFUND_COLUMNS)
         if g:
             return g
@@ -231,6 +254,8 @@ class EvidenceSources:
         日期格式错在 registry 的 schema 层就被拦成 error(invalid_arguments)，
         这里只负责"批次查不到"这一种缺口，不重复校验格式。
         """
+        if g := self._disabled_gap("get_batch_meta"):
+            return g
         meta, g = self._read("batch_meta", BATCH_COLUMNS)
         if g:
             return g

@@ -153,6 +153,7 @@ class LangfuseExporter:
                             model=llm.get("model", "rule-judge-v1"),
                             input=llm.get("input", {}),
                             output=llm.get("output", {}),
+                            metadata={"tags": llm.get("tags", [])},
                             usage_details={
                                 "input": step_tokens,
                                 "output": 0,
@@ -164,14 +165,15 @@ class LangfuseExporter:
                         step_obs.update(
                             output={"verdicts": st["verdicts"], "remaining": st["remaining"], "excluded": st["excluded"]}
                         )
-                root.update(
-                    output={
-                        "status": run_span["status"],
-                        "stop_reason": run_span["stop_reason"],
-                        "reasons": run_span["reasons"],
-                        "tokens_used": run_span["tokens_used"],
-                    }
-                )
+                root_output: dict[str, Any] = {
+                    "status": run_span["status"],
+                    "stop_reason": run_span["stop_reason"],
+                    "reasons": run_span["reasons"],
+                    "tokens_used": run_span["tokens_used"],
+                }
+                if "handoff_context" in run_span:
+                    root_output["handoff_context"] = run_span["handoff_context"]
+                root.update(output=root_output)
 
     def _export_v3(
             self,
@@ -216,6 +218,7 @@ class LangfuseExporter:
                             name=f"llm_call:step-{step_no}",
                             model=llm.get("model", "rule-judge-v1"),
                             input=llm.get("input", {}),
+                            metadata={"tags": llm.get("tags", [])},
                     ) as gen_obs:
                         gen_obs.update(
                             output=llm.get("output", {}),
@@ -228,14 +231,15 @@ class LangfuseExporter:
                     step_obs.update(
                         output={"verdicts": st["verdicts"], "remaining": st["remaining"], "excluded": st["excluded"]}
                     )
-            root.update(
-                output={
-                    "status": run_span["status"],
-                    "stop_reason": run_span["stop_reason"],
-                    "reasons": run_span["reasons"],
-                    "tokens_used": run_span["tokens_used"],
-                }
-            )
+            root_output: dict[str, Any] = {
+                "status": run_span["status"],
+                "stop_reason": run_span["stop_reason"],
+                "reasons": run_span["reasons"],
+                "tokens_used": run_span["tokens_used"],
+            }
+            if "handoff_context" in run_span:
+                root_output["handoff_context"] = run_span["handoff_context"]
+            root.update(output=root_output)
 
     def _export_v2(
             self,
@@ -247,14 +251,20 @@ class LangfuseExporter:
             llms_by_step: dict[int, dict],
     ) -> None:
         customer_hash = mask_customer_id(row.get("customer_id"))
+        root_output: dict[str, Any] = {
+            "status": run_span["status"],
+            "reasons": run_span["reasons"],
+            "stop_reason": run_span["stop_reason"],
+        }
+        if "handoff_context" in run_span:
+            root_output["handoff_context"] = run_span["handoff_context"]
         trace = self._client.trace(
             id=run_id,
             name=f"recon-run:{run_id}",
             user_id=customer_hash,
             tags=run_span["tags"],
             input={"order_id": run_span["order_id"], "prematch_reason": run_span["prematch_reason"]},
-            output={"status": run_span["status"], "reasons": run_span["reasons"],
-                    "stop_reason": run_span["stop_reason"]},
+            output=root_output,
             metadata={"tokens_used": run_span["tokens_used"]},
         )
         for st in steps:
@@ -271,6 +281,7 @@ class LangfuseExporter:
                 name=f"tool_call:{tool.get('tool', st['source'])}",
                 input=tool.get("args", {}),
                 output={"tool_status": tool.get("tool_status")},
+                metadata={"tags": tool.get("tags", [])},
             )
             step_tokens = int(llm.get("step_tokens", 0))
             step_span.generation(
@@ -278,6 +289,7 @@ class LangfuseExporter:
                 model=llm.get("model", "rule-judge-v1"),
                 input=llm.get("input", {}),
                 output=llm.get("output", {}),
+                metadata={"tags": llm.get("tags", [])},
                 usage={"input": step_tokens, "output": 0, "total": step_tokens},
             )
 
@@ -294,10 +306,12 @@ def episode_to_tree_dict(run_id: str, row: dict, episode: Episode) -> dict:
         step_no = st["step"]
         step_nodes.append({
             "step": step_no,
+            "source": st.get("source", ""),
             "scores": st.get("scores", {}),
             "tool_call": tools_by_step.get(step_no, {}),
             "llm_call": llms_by_step.get(step_no, {}),
             "verdicts": st.get("verdicts", {}),
+            "basis": st.get("basis", {}),
             "remaining": st.get("remaining", []),
             "excluded": st.get("excluded", []),
             "step_tokens": st.get("step_tokens", 0),

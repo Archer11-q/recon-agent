@@ -56,3 +56,7 @@ thresholds:
   # 分期手续费：差额占实收的比例落在这个区间才算"手续费"，避免把退款差额算成手续费
   installment_fee_rate_min: 0.005
   installment_fee_rate_max: 0.06
+
+# 系统故障演练开关（设计 §7.4）：列出要拔掉的证据源名称（如 [get_payments]），
+# 命中时工具层返回标准 gap(table_missing) 而不抛异常；默认空列表，不影响基线。
+disabled_sources: []
