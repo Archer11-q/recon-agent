@@ -15,6 +15,7 @@
     ├── tools/                  证据源工具层（Agent 取证入口）
     ├── agent/                  诊断层：假设集与取证排序（D34 起）
     ├── actions/                动作层（L3）：幂等键与 SQLite mock 账本（D40 起）
+    ├── eval/                   评测框架（§7 骨架）：判定器、四环节归因与九节报告（D47 起）
     ├── tests/                  单测
     ├── scripts/run_all.sh      一条命令跑全链
     ├── data/                   产物（不入库）
@@ -48,6 +49,10 @@
 | `actions/planner.py` | 诊断结论 → 补记/冲正方向与精确整数分金额映射表 |
 | `actions/assertions.py` | §7.5 四条动作断言（幂等/方向/Decimal 精确/后置回滚）与报告 Markdown 小节导出 |
 | `actions/confirm.py` | 二次确认两段式编排（`run_two_phase`）与人工确认 CLI（明细卡片防盲审 + 拒绝转部分完成） |
+| `eval/judge.py` | 程序化评测判定器（单因/多因/holdout/自然残差）、四环节失败归因与 L2 指标汇总 |
+| `eval/report.py` | 设计文档 §7.7 九节评测报告骨架渲染器（含第 0 节配置与 git commit 元信息） |
+| `eval/run.py` | 评测框架统一 CLI 入口（`python -m eval.run --sample 100`），输出 `eval_report.md` 与 `eval_stats.json` |
+| `tests/test_eval.py` | 评测判定器、四环节归因、L2 口径（含超时计弃权）、九节报告与 CLI 烟测 |
 | `tests/test_integration.py` | 6 类主线 + 双因复合 + 3 类 holdout + 循环-动作两段式端到端集成测试 + CLI 烟测 |
 | `tests/test_trace.py` | JSONL trace 读写、标签过滤、脱敏、重放与 holdout 统计单测 |
 | `tests/test_actions.py` | 动作层幂等键、连提 5 次入账恒为 1、结论映射、两段式确认/拒绝、后置回滚与 §7.5 四条断言单测 |
@@ -92,7 +97,8 @@
 - 已完成（D44）：**断点续跑验收** —— `checkpoint` 续跑零重复取证 + 恢复路径幂等键查库 + 真实双进程强杀续跑测试（`154 passed`）。
 - 已完成（D45）：**Langfuse 可观测接入** —— `run > step > tool_call / llm_call` 调用树上报 + 缩进 dict `.json` 平滑降级（`158 passed`）。
 - 已完成（D46）：**全链路打点补全 + 系统故障演练** —— `gap`/`abstain`/`retry`/`degraded` 标签补全与 `.jsonl`/`.json` 秒级重放、`disabled_sources` 拔掉 `get_payments` 600 笔 0 崩溃（弃权率 8.83%→66.67%，`162 passed`）。
-- 未开始：评测框架（D47–D48）。
+- 已完成（D47）：**评测框架骨架** —— `eval/` 程序化判定与四环节归因、`python -m eval.run --sample 100` 产出 §7.7 九节报告（L2 Precision 96.30% / Recall 86.67% / 弃权率 34.00%，`169 passed`）。
+- 未开始：小样口径自查与展示日收口（D48）、W9 全量评测与优化轮。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

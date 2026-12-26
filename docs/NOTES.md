@@ -284,3 +284,18 @@
 - 判据对照：
   1. 全链路 `gap` / `abstain` / `retry` / `degraded` 标签补齐且离线单测全覆盖；`--replay --tag abstain` 在 1 秒内定位弃权单完整轨迹（每轮打分、工具入参/状态、token/耗时、判定依据、缺证据与建议查），同时兼容 `.jsonl` 与 `.json` 降级文件；
   2. 拔掉 `get_payments` 演练 600 笔 **0 崩溃**，弃权率由 8.83% 升至 66.67%，对比数字已固化落盘。
+
+## D47 · 评测框架骨架（`eval.run` + 程序化四环节归因 + §7.7 九节报告）
+
+- 命令：`pytest -q`（**169 passed**，+7 `test_eval.py`）；`python -m eval.run --sample 100` → `data/eval_report.md` + `data/eval_stats.json`
+- 新增 `eval/`：
+  - `eval/judge.py`：纯程序化判定器（单因 exact/recall、多因 set F1、holdout 期望弃权、自然残差独立分层不污染真值分母）；失败用例自动归因到四环节（`取证` / `判定` / `剪枝` / `动作`）；按附录 B 汇总 L2 `precision` / `recall` / `弃权率`（超时计弃权）与 `tokens per residual` / `tokens per resolved` / `P95` 延迟
+  - `eval/report.py`：严格对齐设计文档 §7.7 的 0–9 节 Markdown 报告骨架（第 0 节自动记录 `seed` / `model` / `temperature` / `git commit` / `disabled_sources`，risk–coverage 与全局每万笔留 W9 占位）
+  - `eval/run.py`：`python -m eval.run --sample 100`（按残差集真实分布抽样，`--sample 0` 支持全量）
+- **100 条残差小样试跑结果（seed=42，来源 `data/eval_stats.json` & `data/eval_report.md`）**：
+  - 样本分布：`single` 25 / `compound_double` 4 / `compound_triple` 1 / `holdout` 2 / `baseline_natural` 68
+  - **L2 Precision**：**96.30%**（26/27）| **L2 Recall**：**86.67%**（26/30）| **残差弃权率**：**34.00%**（34/100）
+  - 复合故障分层：单因素 exact 23/25（avg set F1 `0.9200`、弃权 `4.00%`）；双因素 exact 2/4（avg set F1 `0.6667`、弃权 `25.00%`）；三因素 0/1（弃权 `100.00%`）；holdout 2/2 弃权
+  - 失败归因（共 5 条）：`取证` 0 / `判定` 0 / `剪枝` 5 / `动作` 0（2 条分期单缺分期字段、3 条复合单因条件互掩被剪枝）
+  - 成本与延迟：`tokens per residual` = 158.2、`tokens per resolved` = 239.7、P95 延迟 `0.0068s`
+- 判据对照：`python -m eval.run --sample 100` 一条命令跑通 100 条小样，产出 0–9 节报告骨架与按四环节归因的失败用例清单；7 条离线单测全绿。
