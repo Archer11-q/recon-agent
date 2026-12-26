@@ -39,8 +39,9 @@
 | `agent/scoring.py` | 取证排序：`score_all` / `rank`（先验增益 × 可得性 / 成本等级） |
 | `agent/loop.py` | 诊断循环：一次一源取证 → 判定 → 剪枝、三级出口、四道刹车、`on_step`/`checkpoint` 断点续跑，含单笔 CLI |
 | `agent/checkpoint.py` | §8.1 run 状态机 + SQLite `RunStore`、`resume_run` 断点续跑与幂等校验、跨进程强杀验收 CLI |
-| `agent/trace.py` | 本地 JSONL trace：`run`/`step`/`tool_call` 三层 span、必填标签、脱敏、过滤与事后重放 |
-| `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace、holdout 60 条初测、按标签重放 |
+| `agent/trace.py` | 本地 JSONL trace：`run`/`step`/`tool_call`/`llm_call` 层级、必填标签、脱敏、过滤与事后重放 |
+| `agent/observability.py` | Langfuse 可观测导出层（兼容 v3/v4/v2，自动降级缩进 dict `.json` 或 `.jsonl`） |
+| `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace/`--langfuse`、holdout 60 条初测、按标签重放 |
 | `agent/eval_d38.py` | D38 初测 CLI：单因 6 类 recall/exact 与双因复合 set F1，结果落盘 `data/d38_recall_stats.json` |
 | `actions/idempotency.py` | 动作层幂等键构造（`Decimal` 定长 `:.2f`）与 `PendingAction` / `ActionResult` |
 | `actions/ledger.py` | SQLite mock 账本：唯一索引幂等执行、只读 `get_action`、两段式 pending/confirm/reject、账平重算与后置回滚 |
@@ -89,7 +90,8 @@
 - 已完成（D42）：**动作层③（W5 收口）** —— `actions/confirm.py` 二次确认两段式 CLI（明细防盲审 + 拒绝转 `partial_completed`）与循环-动作端到端集成回归（`146 passed`）。
 - 已完成（D43）：**run 状态机 + checkpoint** —— `agent/checkpoint.py` SQLite `RunStore` 持久化与 kill 后 `running` 待恢复识别（`151 passed`）。
 - 已完成（D44）：**断点续跑验收** —— `checkpoint` 续跑零重复取证 + 恢复路径幂等键查库 + 真实双进程强杀续跑测试（`154 passed`）。
-- 未开始：全链路可观测与系统故障演练（D45–D46）、评测框架（D47–D48）。
+- 已完成（D45）：**Langfuse 可观测接入** —— `run > step > tool_call / llm_call` 调用树上报 + 缩进 dict `.json` 平滑降级（`158 passed`）。
+- 未开始：全链路打点与系统故障演练（D46）、评测框架（D47–D48）。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

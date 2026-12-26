@@ -252,3 +252,13 @@
   - `agent/checkpoint.py`：新增 `resume_run()`（加载 `running` 快照续跑 + 恢复路径先按幂等键查 `MockLedger`，已执行返回 `executed=False` 不重复落账）与跨进程验收 CLI `python -m agent.checkpoint`（`--kill-after N` 触发 `os._exit(137)`，`--resume` 重启续跑）
 - 判据对照：3 条 D44 验收测试全绿——① 第 2 跳后强杀重启只跑第 3 跳、零重复取证；② 动作已入账但未 `finish` 被杀，恢复查幂等键跳过重复落账、入账次数恒为 1；③ 真实双进程（`subprocess` 退出码 137 + 重启 `--resume`）跨进程 SQLite 续跑账平且无重复副作用
 - 坑：`run_with_checkpoint()` 内部已绑定 `on_step`，单测里需自定义 `on_step` 模拟强杀时应直接调 `run_episode()`，避免 `multiple values for keyword argument 'on_step'`
+
+## D45 · Langfuse 可观测接入与 `run > step > tool_call / llm_call` 调用树
+
+- 命令：`pytest tests/test_trace.py -v`（10 passed）；`pytest -q` → **158 passed**（+4）
+- 新增与改动：
+  - `agent/trace.py`：`episode_to_spans()` 补齐 `span_type == "llm_call"` 子 span 与单步增量 `step_tokens`，使本地与云端统一具备 `run > step > tool_call / llm_call` 层级
+  - `agent/observability.py`：新增 `LangfuseExporter`（兼容 Langfuse SDK v3/v4 与 v2，自动读取 `.env`/环境变量、客户 ID 8 位 hash 脱敏、末尾显式 `flush()`）与 `export_episode()`；未配 Langfuse key 时自动平滑降级：默认写缩进嵌套 dict 到 `data/langfuse_fallback.json`（`{run_id: run>steps>tool_call/llm_call}`，避免 `.jsonl` 横向单行难读），传 `.jsonl` 后缀时仍保持标准单行 JSONL 兼容 `load_trace()` / `--replay`
+  - `agent/run.py`：单笔诊断新增 `--langfuse` 开关接入 `export_episode()`
+  - `requirements.txt`：安装并锁定 `langfuse` 依赖（`uv pip install langfuse`）
+- 判据对照：假 Langfuse client 离线单测 100% 校验三层调用树、每步 `usage_details` token、客户 ID 脱敏与 `flush()`；无 key 自动降级 `.json` 缩进 dict 与 `.jsonl` 均全绿

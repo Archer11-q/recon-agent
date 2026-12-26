@@ -18,10 +18,11 @@
   D34–D38 诊断循环与收口（单因 recall 90.83% / 双因 avg set F1 0.6028）、
   D39 holdout 初测（检出 100% / 弃权 91.67%）+ 本地 JSONL trace、
   D40–D42 动作层全量收口（幂等键唯一索引 / §7.5 四条断言 4/4 PASS / 二次确认两段式 CLI）、
-  **D43–D44 run 状态机 + SQLite step 级 checkpoint + 跨进程强杀断点续跑与幂等恢复验收已完成**。
+  D43–D44 run 状态机 + SQLite step 级 checkpoint + 跨进程强杀断点续跑与幂等恢复验收、
+  **D45 Langfuse 可观测接入（`run > step > tool_call / llm_call` + 缩进 dict JSON 降级）已完成**。
 - 当前日期对应计划：**W8 = 项目冲刺③（断点恢复 + 可观测 + 评测框架）**。
-- 下一步任务：D45 可观测接入（Langfuse 云端/自托管或本地 JSONL 增强，设计 §8 允许二选一）——
-  补齐 `run > step > tool_call / llm_call` 完整调用树与 token 可见性。
+- 下一步任务：D46 全链路打点补全（`gap` / `abstain` / `retry` 标签 10 秒内定位弃权单完整轨迹）
+  + 系统故障演练（拔掉一个证据源对比正常 vs 故障弃权率，数字记进 NOTES 作为 W9 报告“系统故障”行素材）。
 
 ## 2. 环境
 
@@ -44,7 +45,7 @@
   gl_ledger 99440 / batch_meta 627。
 - 支付账两张表的分工：`payment_lines.parquet` 是**唯一真源**（一行一笔支付），`payments.parquet` 是它的
   **汇总视图**（一行一单），由 `build_received()` 派生；不要再按「聚合表」理解 payments。
-- 单测：`pytest -q` → **154 passed**（D44 起；D43 是 151）。
+- 单测：`pytest -q` → **158 passed**（D45 起；D44 是 154）。
 
 ## 4. 已定死的口径（动了就前功尽弃）
 
