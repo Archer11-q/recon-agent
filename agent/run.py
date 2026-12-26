@@ -23,6 +23,7 @@ import pandas as pd
 from agent.loop import ABSTAIN, CONCLUSION, REJECT, render, run_episode
 from agent.scoring import build_params, load_config
 from agent.trace import episode_to_spans, filter_runs_by_tag, load_trace, replay_run, write_trace
+from agent.observability import export_episode
 from tools import TOOLS, EvidenceSources, call_tool
 
 HOLDOUT_TYPES = (
@@ -115,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--per-type", type=int, default=20, help="每类 holdout 抽样数（0=全量）")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--trace", type=Path, help="输出 JSONL trace 路径")
+    parser.add_argument("--langfuse", action="store_true", help="上报调用树到 Langfuse（未配 key 自动降级 JSONL）")
     parser.add_argument("--out", type=Path, default=Path("data/d39_holdout_stats.json"), help="holdout 统计落盘路径")
     parser.add_argument("--replay", type=Path, help="从 JSONL trace 文件重放决策过程")
     parser.add_argument("--tag", help="重放时按标签过滤（如 abstain / gap / degraded）")
@@ -216,10 +218,20 @@ def main(argv: list[str] | None = None) -> int:
         call=lambda name, payload: call_tool(TOOLS[name], sources, payload),
     )
     print(render(ep))
+    run_id = f"single-{args.order_id[:8]}"
     if args.trace:
         spans = episode_to_spans(f"single-{args.order_id[:8]}", row, ep)
         write_trace(args.trace, spans, append=True)
         print(f"\n[run] trace 已追加到 {args.trace}")
+    if args.langfuse:
+        exp = export_episode(
+            run_id,
+            row,
+            ep,
+            use_langfuse=True,
+            fallback_jsonl=args.trace or Path("data/langfuse_fallback.json"),
+        )
+        print(f"[run] 可观测导出完成：backend={exp.backend} ({exp.detail})")
 
     if ep.status == CONCLUSION:
         return 0

@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from agent.loop import run_episode
+from agent.observability import export_episode
 from agent.run import evaluate_holdout, main as run_main
 from agent.scoring import build_params, load_config
 from agent.trace import (
@@ -42,7 +43,7 @@ def test_trace_jsonl_roundtrip_has_span_hierarchy_and_basis(tmp_path: Path) -> N
 
     loaded = load_trace(trace_file)
     types = {rec["span_type"] for rec in loaded}
-    assert types == {"run", "step", "tool_call"}
+    assert types == {"run", "step", "tool_call", "llm_call"}
 
     step1 = next(rec for rec in loaded if rec["span_type"] == "step" and rec["step"] == 1)
     assert "cross_day" in step1["basis"]
@@ -142,3 +143,129 @@ def test_holdout_evaluation_counts_detection_and_abstain() -> None:
     assert summary["detection_rate"] == 1.0
     assert summary["abstain_rate"] == 1.0
     assert len([s for s in spans if s["span_type"] == "run"]) == 3
+
+
+class _FakeObs:
+    """假 Langfuse observation 上下文，记录所有嵌套节点与 usage 供离线断言。"""
+
+    def __init__(self, kind: str, name: str, kwargs: dict, log: list[dict]) -> None:
+        self.record = {"kind": kind, "name": name, "init": kwargs, "updates": [], "trace_updates": []}
+        log.append(self.record)
+
+    def __enter__(self) -> _FakeObs:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def update(self, **kwargs: object) -> None:
+        self.record["updates"].append(kwargs)
+
+    def update_trace(self, **kwargs: object) -> None:
+        self.record["trace_updates"].append(kwargs)
+
+
+class _FakeLangfuseV3:
+    """假 Langfuse v3 client：验证 run > step > (tool_call + llm_call) 调用树与 flush。"""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+        self.flushed = False
+
+    def start_as_current_span(self, *, name: str, **kwargs: object) -> _FakeObs:
+        return _FakeObs("span", name, kwargs, self.events)
+
+    def start_as_current_generation(self, *, name: str, **kwargs: object) -> _FakeObs:
+        return _FakeObs("generation", name, kwargs, self.events)
+
+    def flush(self) -> None:
+        self.flushed = True
+
+
+def test_langfuse_exporter_builds_full_tree_and_flushes() -> None:
+    """D45 核心：假 Langfuse client 校验三层调用树、每步 token usage、客户脱敏与 flush。"""
+    ep = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0)),
+    )
+    fake = _FakeLangfuseV3()
+    res = export_episode(
+        "lf-run-001",
+        {**CROSS_DAY_ROW, "customer_id": "raw-cust-secret"},
+        ep,
+        use_langfuse=True,
+        client=fake,
+    )
+
+    assert res.backend == "langfuse"
+    assert fake.flushed is True
+    names = [ev["name"] for ev in fake.events]
+    assert names[0] == "recon-run:lf-run-001"
+    assert "step-1" in names
+    assert "tool_call:get_payments" in names
+    assert "llm_call:step-1" in names
+
+    # 客户 ID 必须脱敏为 8 位 hash，绝不传原文
+    root_meta = fake.events[0]["init"]["metadata"]
+    assert root_meta["customer_hash"] != "raw-cust-secret"
+    assert len(root_meta["customer_hash"]) == 8
+
+    # 每步 generation 必须带正数 total token
+    gens = [ev for ev in fake.events if ev["kind"] == "generation"]
+    assert len(gens) == len(ep.trace)
+    assert all(g["updates"][0]["usage_details"]["total"] > 0 for g in gens)
+
+
+def test_export_episode_falls_back_to_jsonl_without_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """未配置 LANGFUSE_* 环境变量时自动降级本地 JSONL，不抛异常。"""
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    ep = run_episode(CROSS_DAY_ROW, cfg=CFG, params=PARAMS, call=make_call())
+    fallback = tmp_path / "fallback.jsonl"
+
+    res = export_episode("fb-001", CROSS_DAY_ROW, ep, use_langfuse=True, fallback_jsonl=fallback)
+    assert res.backend == "jsonl"
+    assert fallback.exists()
+    assert any(r["span_type"] == "llm_call" for r in load_trace(fallback))
+
+
+def test_llm_call_span_records_incremental_step_tokens() -> None:
+    """llm_call 子 span 需记录单步增量 step_tokens，且之和等于累计 tokens_used。"""
+    ep = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0)),
+    )
+    spans = episode_to_spans("tok-001", CROSS_DAY_ROW, ep)
+    llms = [s for s in spans if s["span_type"] == "llm_call"]
+    assert len(llms) == 3
+    assert sum(s["step_tokens"] for s in llms) == ep.tokens_used
+
+
+def test_export_episode_falls_back_to_pretty_json_dict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """降级路径为 .json 时输出缩进嵌套 dict（{run_id: run>steps>tool_call/llm_call}），易读且可解析。"""
+    import json
+
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    ep = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0)),
+    )
+    fallback = tmp_path / "langfuse_fallback.json"
+    res = export_episode("fb-json-01", CROSS_DAY_ROW, ep, use_langfuse=True, fallback_jsonl=fallback)
+
+    assert res.backend == "json"
+    raw = fallback.read_text(encoding="utf-8")
+    assert "\n  " in raw  # 缩进格式，非单行横向展开
+    parsed = json.loads(raw)
+    assert isinstance(parsed, dict) and "fb-json-01" in parsed
+    node = parsed["fb-json-01"]
+    assert len(node["steps_detail"]) == 3
+    assert node["steps_detail"][0]["tool_call"]["tool"] == "get_payments"
+    assert node["steps_detail"][0]["llm_call"]["step_tokens"] > 0

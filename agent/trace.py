@@ -48,9 +48,13 @@ def episode_to_spans(run_id: str, row: dict, episode: Episode) -> list[dict]:
     run_tags: set[str] = set()  # 整笔单的标签集合
     seen_sources: set[str] = set()  # 已经调用过的源名
 
+    prev_tokens = 0
     for step in episode.trace:
         source = step["source"]
         tool_status = step.get("tool_status") or episode.evidence.get(source, {}).get("status", "unknown")
+        cum_tokens = int(step.get("tokens_used", prev_tokens))
+        step_tokens = max(0, cum_tokens - prev_tokens)
+        prev_tokens = cum_tokens
 
         step_tags: list[str] = []
         if tool_status == "gap":
@@ -72,6 +76,20 @@ def episode_to_spans(run_id: str, row: dict, episode: Episode) -> list[dict]:
             "tags": step_tags,
         })
 
+        # 子 span ②：单步决策 / LLM 调用（输入打分+证据源，输出判定依据与本步 token 消耗）
+        spans.append({
+            "span_type": "llm_call",
+            "run_id": run_id,
+            "order_id": order_id,
+            "step": step["step"],
+            "model": "rule-judge-v1",
+            "input": {"scores": step.get("scores", {}), "source": source, "tool_status": tool_status},
+            "output": {"verdicts": step.get("verdicts", {}), "basis": step.get("basis", {})},
+            "step_tokens": step_tokens,
+            "tokens_used": cum_tokens,
+            "tags": step_tags,
+        })
+
         # 中层 span：单轮假设演化 + 判定依据
         spans.append({
             "span_type": "step",
@@ -85,7 +103,8 @@ def episode_to_spans(run_id: str, row: dict, episode: Episode) -> list[dict]:
             "remaining": step.get("remaining", []),
             "conclusions": step.get("conclusions", []),
             "excluded": step.get("excluded", []),
-            "tokens_used": step.get("tokens_used", 0),
+            "step_tokens": step_tokens,
+            "tokens_used": cum_tokens,
             "elapsed_s": step.get("elapsed_s", 0.0),
             "tags": step_tags,
         })
