@@ -21,9 +21,10 @@
   D43–D44 run 状态机 + SQLite step 级 checkpoint + 跨进程强杀断点续跑与幂等恢复验收、
   D45 Langfuse 可观测接入（`run > step > tool_call / llm_call` + 缩进 dict JSON 降级）、
   D46 全链路打点补全（`gap`/`abstain`/`retry`/`degraded` + `.jsonl`/`.json` 秒级重放）+ 配置拔源故障演练（`get_payments` 拔源 600 笔 0 崩溃、弃权率 8.83%→66.67%）、
-  **D47 评测框架骨架（`eval.run --sample 100`、程序化四环节归因、§7.7 九节报告模板）已完成**。
-- 当前日期对应计划：**W8 = 项目冲刺③（断点恢复 + 可观测 + 评测框架）**。
-- 下一步任务：D48 展示日（小样三指标口径对照 §7.8 作弊自查表核验 + 录制 kill-恢复-幂等-弃权四亮点 demo + 简历 v4 骨架）。
+  D47 评测框架骨架（`eval.run --sample 100`、程序化四环节归因、§7.7 九节报告模板）、
+  **D48 §7.8 作弊口径程序化自查（8/8 PASS）+ 95% Wilson 置信区间（W8 代码收口）已完成**。
+- 当前日期对应计划：**W9 = 评测体系全量 + 优化轮**。
+- 下一步任务：D49 预匹配盲区评测（设计 §7.2：注入「本应被预匹配抓到」的样本 → 漏匹配率 + 假对平率 + L1 消除率终值定格；Wilson 区间已在 `eval/audit.py` 就位）。
 
 ## 2. 环境
 
@@ -46,7 +47,7 @@
   gl_ledger 99440 / batch_meta 627。
 - 支付账两张表的分工：`payment_lines.parquet` 是**唯一真源**（一行一笔支付），`payments.parquet` 是它的
   **汇总视图**（一行一单），由 `build_received()` 派生；不要再按「聚合表」理解 payments。
-- 单测：`pytest -q` → **169 passed**（D47 起；D46 是 162）。
+- 单测：`pytest -q` → **173 passed**（D48 起；D47 是 169）。
 
 ## 4. 已定死的口径（动了就前功尽弃）
 

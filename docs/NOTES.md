@@ -299,3 +299,16 @@
   - 失败归因（共 5 条）：`取证` 0 / `判定` 0 / `剪枝` 5 / `动作` 0（2 条分期单缺分期字段、3 条复合单因条件互掩被剪枝）
   - 成本与延迟：`tokens per residual` = 158.2、`tokens per resolved` = 239.7、P95 延迟 `0.0068s`
 - 判据对照：`python -m eval.run --sample 100` 一条命令跑通 100 条小样，产出 0–9 节报告骨架与按四环节归因的失败用例清单；7 条离线单测全绿。
+
+## D48 · §7.8 作弊口径程序化自查 + 95% Wilson 置信区间（W8 代码收口）
+
+- 命令：`pytest -q`（**173 passed**，+4 `test_eval.py`）；`python -m eval.run --sample 100` → `data/eval_report.md` + `data/eval_stats.json`
+- 新增与改动：
+  - `eval/audit.py`：实现 `wilson_ci(k, n)`（95% Wilson 置信区间，为小样本分层补区间）与 `audit_eval_stats()`（程序化逐条核验设计 §7.8《常见作弊口径自查表》全部 8 条红线：全局口径、超时计弃权、弃权率与 recall 同报、真实基底率、分层标 `n`、复合故障单列、多因用 set F1、不报孤立 ECE 单数）
+  - `eval/report.py` & `eval/run.py`：报告第 3 节 L2 三指标附 95% Wilson 区间，报告末尾自动嵌入「§7.8 常见作弊口径自查表」，CLI 与 `eval_stats.json` 同步输出自查结果
+- **100 条小样三指标初值与口径核验（seed=42，commit `f43d900`，来源 `data/eval_report.md`）**：
+  - **L2 Precision**：**96.30%**（26/27，95% Wilson `[81.72%, 99.34%]`）
+  - **L2 Recall**：**86.67%**（26/30，95% Wilson `[70.32%, 94.69%]`）
+  - **残差弃权率**：**34.00%**（34/100，95% Wilson `[25.46%, 43.72%]`）
+  - **§7.8 口径自查**：**8/8 PASS**
+- 判据对照：小样三指标初值与 95% Wilson 区间齐备，8 条作弊红线程序化自查 8/8 PASS，离线单测覆盖正常全过与故意违规拦截（173 passed）；W8 项目代码里程碑收口。
