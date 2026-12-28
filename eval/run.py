@@ -34,6 +34,7 @@ def evaluate_dataset(
     model: str = "rule-judge-v1",
     temperature: float = 0.0,
     prematch_stats: dict | None = None,
+    prematch_eval: dict | None = None,
 ) -> tuple[dict, list[dict]]:
     """按真实残差分布抽样评测，产出指标汇总与失败用例清单。"""
     indices = list(range(len(residual)))
@@ -108,6 +109,11 @@ def main(argv: list[str] | None = None) -> int:
     if pm_path.exists():
         prematch_stats = json.loads(pm_path.read_text(encoding="utf-8"))
 
+    prematch_eval: dict = {}
+    pe_path = Path("data/d49_prematch_eval.json")
+    if pe_path.exists():
+        prematch_eval = json.loads(pe_path.read_text(encoding="utf-8"))
+
     cfg = load_config()
     params = build_params(cfg)
     stats, failures = evaluate_dataset(
@@ -121,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         temperature=args.temperature,
         prematch_stats=prematch_stats,
+        prematch_eval=prematch_eval,
     )
 
     report_md = render_report(stats, failures)

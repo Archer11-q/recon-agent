@@ -36,6 +36,7 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
     l2 = summary["l2"]
     by_group = summary["by_group"]
     prematch = stats.get("prematch") or {}
+    prematch_eval = stats.get("prematch_eval") or {}
     cost = summary["cost_latency"]
     stages = summary["failure_by_stage"]
 
@@ -72,8 +73,21 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
         f"- **总单数**：`{prematch.get('total', '待回填')}`",
         f"- **对平 / 残差**：`{prematch.get('matched', '待回填')}` / `{prematch.get('residual', '待回填')}`",
         f"- **消除率**：`{_fmt_pct(prematch.get('elimination_rate'))}`（来源：`prematch_stats.json`）",
-        "- **预匹配漏匹配率**：`待 W9 预匹配器盲区专项评测回填`",
-        "- **假对平数**：`待 W9 抽查汇总回填`（基线 D23 抽查 0/20）",
+        (
+            f"- **预匹配漏匹配率**：`{_fmt_pct(prematch_eval['miss_match']['rate'])}`"
+            f"（`{prematch_eval['miss_match']['numerator']}/{prematch_eval['miss_match']['denominator']}`，"
+            f"95% Wilson `{prematch_eval['miss_match']['wilson_95_str']}`，来源 `d49_prematch_eval.json`）"
+            if prematch_eval.get("miss_match")
+            else "- **预匹配漏匹配率**：`待 W9 预匹配器盲区专项评测回填`"
+        ),
+        (
+            f"- **假对平率（注入真值）**：`{prematch_eval['false_match_on_injected']['rate']:.4%}`"
+            f"（`{prematch_eval['false_match_on_injected']['numerator']}/{prematch_eval['false_match_on_injected']['denominator']}`，"
+            f"95% Wilson `{prematch_eval['false_match_on_injected']['wilson_95_str']}`；"
+            f"越界探针 `{prematch_eval['false_match_probes']['numerator']}/{prematch_eval['false_match_probes']['denominator']}`）"
+            if prematch_eval.get("false_match_on_injected")
+            else "- **假对平数**：`待 W9 抽查汇总回填`（基线 D23 抽查 0/20）"
+        ),
         "",
         "## 3. L2 残差集：precision / recall / 弃权率",
         "",
