@@ -37,6 +37,8 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
     by_group = summary["by_group"]
     prematch = stats.get("prematch") or {}
     prematch_eval = stats.get("prematch_eval") or {}
+    fault_drill = stats.get("fault_drill") or {}
+    by_long_tail = summary.get("by_long_tail") or {}
     cost = summary["cost_latency"]
     stages = summary["failure_by_stage"]
 
@@ -101,6 +103,24 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
         f"`{_fmt_pct(l2['abstain_rate'])}`（`{l2['abstain']}/{summary['total_residual']}`，"
         f"95% Wilson `{format_wilson_ci(l2['abstain'], summary['total_residual'])}`）",
         "",
+        "### L2 分层披露（按是否含长尾特征）",
+        "",
+        "| 分层 | 样本数 n | L2 Precision（95% Wilson） | L2 Recall（95% Wilson） | 弃权率（95% Wilson） | 备注 |",
+        "|---|---:|---|---|---|---|",
+    ])
+
+    for label, key in (("含长尾特征", "with_long_tail"), ("不含长尾特征", "without_long_tail")):
+        lt = by_long_tail.get(key)
+        if not lt:
+            continue
+        p_cell = f"{_fmt_pct(lt['precision'])} (`{lt['precision_num']}/{lt['precision_den']}`, {format_wilson_ci(lt['precision_num'], lt['precision_den'])})"
+        r_cell = f"{_fmt_pct(lt['recall'])} (`{lt['recall_num']}/{lt['recall_den']}`, {format_wilson_ci(lt['recall_num'], lt['recall_den'])})"
+        a_cell = f"{_fmt_pct(lt['abstain_rate'])} (`{lt['abstain']}/{lt['n']}`, {format_wilson_ci(lt['abstain'], lt['n'])})"
+        note = "n<100 仅报点估计+区间" if lt.get("small_sample") else "样本充足"
+        lines.append(f"| {label} | {lt['n']} | {p_cell} | {r_cell} | {a_cell} | {note} |")
+
+    lines.extend([
+        "",
         "## 4. risk–coverage 表（占位，待 W9 置信度分箱与 Wilson 区间回填）",
         "",
         "| 分层 | n | risk@80% | coverage@5%risk | 95% Wilson 区间 |",
@@ -110,21 +130,33 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
         "",
         "## 5. 复合故障分层表",
         "",
-        "| 场景 | 样本数 n | 结论覆盖 | Exact | Avg Set F1 | 弃权率 |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| 场景 | 样本数 n | 崩溃数（工程） | 结论覆盖（质量） | Exact（单因） | Avg Set F1（多因） | 弃权率 |",
+        "|---|---:|---:|---:|---:|---:|---:|",
     ])
 
+    crashes = int(summary.get("crashes", 0))
     for label, key in (
             ("单因素", "single"),
             ("双因素", "compound_double"),
             ("三因素", "compound_triple"),
     ):
         g = by_group[key]
-        f1_str = "-" if g["avg_set_f1"] is None else f"{g['avg_set_f1']:.4f}"
+        cov_str = f"{g['concluded']}/{g['n']} ({_fmt_pct(g['concluded'] / g['n']) if g['n'] else '-'})"
+        exact_str = f"{g['exact_hit']}/{g['n']} ({_fmt_pct(g['exact_rate'])})" if key == "single" and g["n"] else "-"
+        f1_str = "-" if (key == "single" or g["avg_set_f1"] is None) else f"{g['avg_set_f1']:.4f}"
         lines.append(
-            f"| {label} | {g['n']} | {g['concluded']} | {g['exact_hit']} | {f1_str} | {_fmt_pct(g['abstain_rate'])} |"
+            f"| {label} | {g['n']} | {crashes} | {cov_str} | {exact_str} | {f1_str} | {_fmt_pct(g['abstain_rate'])} |"
         )
-    lines.append("| 系统故障（拔源） | 600 | 200 | - | - | 66.67%（0 崩溃，来源 `data/d46_fault_drill_stats.json`） |")
+
+    fd = fault_drill.get("fault") if isinstance(fault_drill, dict) else None
+    if fd:
+        fd_cov = f"{fd['concluded']}/{fd['total']} ({_fmt_pct(fd['coverage_rate'])})"
+        lines.append(
+            f"| 系统故障（拔源 `{','.join(fd.get('disabled_sources') or [])}`） | {fd['total']} | {fd['crashes']} | "
+            f"{fd_cov} | - | - | {_fmt_pct(fd['abstain_rate'])} |"
+        )
+    else:
+        lines.append("| 系统故障（拔源） | 待填 | 待填 | 待填 | - | - | 待填 |")
 
     lines.extend([
         "",

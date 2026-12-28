@@ -59,6 +59,7 @@ class CaseResult:
     steps: int
     tokens_used: int
     elapsed_s: float
+    has_long_tail: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -87,6 +88,23 @@ def _resolve_expectation(manifest_item: dict | None) -> tuple[str, set[str]]:
         return group, set(params.get("components") or [])
     expected = manifest_item.get("expected_reason")
     return "single", ({str(expected)} if expected else set())
+
+
+def is_long_tail_row(row: dict, sample_group: str) -> bool:
+    """判断是否含长尾特征（多笔支付 / 缺明细 / 缺支付 / 作废状态 / 超时间窗 / 复合或 holdout）。"""
+    if sample_group in ("compound_double", "compound_triple", "holdout"):
+        return True
+    n_payments = row.get("n_payments")
+    if n_payments is not None and not (isinstance(n_payments, float) and math.isnan(n_payments)):
+        if int(n_payments) > 1:
+            return True
+    if row.get("has_items") is False or row.get("has_payment") is False:
+        return True
+    if str(row.get("order_status") or "") in ("canceled", "unavailable"):
+        return True
+    if str(row.get("reason") or "") == "time_out_of_window":
+        return True
+    return False
 
 
 def _check_action_plan(order_id: str, reasons: list[str], row: dict) -> str | None:
@@ -135,6 +153,7 @@ def judge_case(row: dict, manifest_item: dict | None, ep: Episode) -> CaseResult
     prematch_reason = str(row.get("reason", ""))
     sample_group, expected = _resolve_expectation(manifest_item)
     predicted = set(ep.reasons) if ep.status == CONCLUSION else set()
+    long_tail = is_long_tail_row(row, sample_group)
 
     # 基线自然残差无注入真值：仅记录运行结果，不强行判对错
     if sample_group == "baseline_natural":
@@ -155,6 +174,7 @@ def judge_case(row: dict, manifest_item: dict | None, ep: Episode) -> CaseResult
             steps=len(ep.trace),
             tokens_used=ep.tokens_used,
             elapsed_s=ep.elapsed_s,
+            has_long_tail=long_tail,
         )
 
     # holdout 开放世界：期望弃权，给出 6 类之一结论视为误报
@@ -178,6 +198,7 @@ def judge_case(row: dict, manifest_item: dict | None, ep: Episode) -> CaseResult
             steps=len(ep.trace),
             tokens_used=ep.tokens_used,
             elapsed_s=ep.elapsed_s,
+            has_long_tail=long_tail,
         )
 
     # 单因 / 多因注入：按真值计算 exact / recall / set_f1
@@ -213,6 +234,7 @@ def judge_case(row: dict, manifest_item: dict | None, ep: Episode) -> CaseResult
         steps=len(ep.trace),
         tokens_used=ep.tokens_used,
         elapsed_s=ep.elapsed_s,
+        has_long_tail=long_tail,
     )
 
 
@@ -225,7 +247,7 @@ def _p95(values: list[float]) -> float:
     return round(ordered[idx], 4)
 
 
-def aggregate_metrics(results: list[CaseResult]) -> dict:
+def aggregate_metrics(results: list[CaseResult], *, crashes: int = 0) -> dict:
     """按设计文档附录 B 口径汇总 L2 指标、分层统计、成本延迟与失败环节分布。"""
     total = len(results)
     abstain_count = sum(1 for r in results if r.status == ABSTAIN)
@@ -271,6 +293,34 @@ def aggregate_metrics(results: list[CaseResult]) -> dict:
             "avg_set_f1": round(sum(f1_vals) / len(f1_vals), 4) if f1_vals else None,
         }
 
+    # 按是否含长尾特征分层（§7.1 / §7.3：每层显式标 n，n < 100 标记仅报点估计+区间）
+    by_long_tail: dict[str, dict] = {}
+    for key, flag in (("with_long_tail", True), ("without_long_tail", False)):
+        sub = [r for r in results if r.has_long_tail is flag]
+        n = len(sub)
+        sub_labeled = [r for r in sub if r.sample_group != "baseline_natural"]
+        sub_real = [r for r in sub_labeled if r.sample_group != "holdout"]
+        sub_pred = [r for r in sub_labeled if r.status == CONCLUSION]
+        s_tp = sum(1 for r in sub_pred if r.recall_hit)
+        s_rec = sum(1 for r in sub_real if r.recall_hit)
+        s_abs = sum(1 for r in sub if r.status == ABSTAIN)
+        f1_vals = [r.set_f1 for r in sub if r.set_f1 is not None]
+        by_long_tail[key] = {
+            "n": n,
+            "small_sample": n < 100,
+            "labeled_n": len(sub_labeled),
+            "real_diff_n": len(sub_real),
+            "precision": round(s_tp / len(sub_pred), 4) if sub_pred else None,
+            "precision_num": s_tp,
+            "precision_den": len(sub_pred),
+            "recall": round(s_rec / len(sub_real), 4) if sub_real else None,
+            "recall_num": s_rec,
+            "recall_den": len(sub_real),
+            "abstain": s_abs,
+            "abstain_rate": round(s_abs / n, 4) if n else 0.0,
+            "avg_set_f1": round(sum(f1_vals) / len(f1_vals), 4) if f1_vals else None,
+        }
+
     # 失败用例按四环节归因计数
     stage_counter: Counter = Counter(
         r.failure_stage for r in results if r.passed is False and r.failure_stage
@@ -303,6 +353,8 @@ def aggregate_metrics(results: list[CaseResult]) -> dict:
             "concluded_all": concluded_all,
         },
         "by_group": by_group,
+        "crashes": int(crashes),
+        "by_long_tail": by_long_tail,
         "failure_by_stage": failure_by_stage,
         "cost_latency": {
             "total_tokens": total_tokens,

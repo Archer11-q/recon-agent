@@ -35,6 +35,7 @@ def evaluate_dataset(
     temperature: float = 0.0,
     prematch_stats: dict | None = None,
     prematch_eval: dict | None = None,
+    fault_drill: dict | None = None,
 ) -> tuple[dict, list[dict]]:
     """按真实残差分布抽样评测，产出指标汇总与失败用例清单。"""
     indices = list(range(len(residual)))
@@ -48,13 +49,18 @@ def evaluate_dataset(
     call = lambda name, payload: call_tool(TOOLS[name], sources, payload)
 
     results: list[CaseResult] = []
+    crashes = 0
     for idx in chosen_idx:
         row = residual.iloc[idx].to_dict()
         oid = str(row.get("order_id", ""))
-        ep = run_episode(row, cfg=cfg, params=params, call=call)
+        try:
+            ep = run_episode(row, cfg=cfg, params=params, call=call)
+        except Exception:
+            crashes += 1
+            continue
         results.append(judge_case(row, manifest_by_id.get(oid), ep))
 
-    summary = aggregate_metrics(results)
+    summary = aggregate_metrics(results, crashes=crashes)
     failures = [r.to_dict() for r in results if r.passed is False]
     stats = {
         "meta": build_meta(
@@ -66,6 +72,8 @@ def evaluate_dataset(
             disabled_sources=disabled_sources,
         ),
         "prematch": prematch_stats or {},
+        "prematch_eval": prematch_eval or {},
+        "fault_drill": fault_drill or {},
         "global_metrics": {
             "status": "placeholder_w9",
             "false_positive_per_10k": None,
@@ -114,6 +122,11 @@ def main(argv: list[str] | None = None) -> int:
     if pe_path.exists():
         prematch_eval = json.loads(pe_path.read_text(encoding="utf-8"))
 
+    fault_drill: dict = {}
+    fd_path = Path("data/d46_fault_drill_stats.json")
+    if fd_path.exists():
+        fault_drill = json.loads(fd_path.read_text(encoding="utf-8"))
+
     cfg = load_config()
     params = build_params(cfg)
     stats, failures = evaluate_dataset(
@@ -128,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         temperature=args.temperature,
         prematch_stats=prematch_stats,
         prematch_eval=prematch_eval,
+        fault_drill=fault_drill,
     )
 
     report_md = render_report(stats, failures)
@@ -144,6 +158,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  L2 Precision = {p_str} ({l2['precision_num']}/{l2['precision_den']})")
     print(f"  L2 Recall    = {r_str} ({l2['recall_num']}/{l2['recall_den']})")
     print(f"  弃权率       = {l2['abstain_rate']:.2%} ({l2['abstain']}/{stats['summary']['total_residual']})")
+    for label, key in (("含长尾", "with_long_tail"), ("无长尾", "without_long_tail")):
+        lt = stats["summary"]["by_long_tail"][key]
+        lp = "-" if lt["precision"] is None else f"{lt['precision']:.2%}"
+        lr = "-" if lt["recall"] is None else f"{lt['recall']:.2%}"
+        print(f"    [{label}] n={lt['n']} | P={lp} | R={lr} | 弃权={lt['abstain_rate']:.2%}")
     print(f"  失败归因     = 取证:{stages['取证']} / 判定:{stages['判定']} / 剪枝:{stages['剪枝']} / 动作:{stages['动作']} (共 {len(failures)} 条)")
     audit = stats["audit"]
     print(f"  口径自查     = {audit['passed_count']}/{audit['total_count']} {'PASS' if audit['all_passed'] else 'FAIL'}")

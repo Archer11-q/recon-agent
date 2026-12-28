@@ -17,6 +17,7 @@ from eval.judge import (
     STAGE_PRUNING,
     aggregate_metrics,
     judge_case,
+    is_long_tail_row,
 )
 from eval.report import render_report
 from eval.audit import audit_eval_stats, wilson_ci
@@ -301,3 +302,103 @@ def test_report_embeds_audit_table_and_wilson_ci() -> None:
     md = render_report(stats, [res.to_dict()])
     assert "95% Wilson" in md
     assert "§7.8 常见作弊口径自查表（8/8 PASS）" in md
+
+
+def test_long_tail_stratification_splits_and_aggregates() -> None:
+    """D50：长尾特征判定与 by_long_tail 分层统计正确区分含/不含长尾两层并标注 n。"""
+    assert is_long_tail_row(CROSS_DAY_ROW, "single") is False
+    assert is_long_tail_row({**CROSS_DAY_ROW, "n_payments": 2}, "single") is True
+    assert is_long_tail_row({**CLEAN_ROW, "order_status": "canceled"}, "single") is True
+    assert is_long_tail_row(CROSS_DAY_ROW, "compound_double") is True
+
+    # 不含长尾 cross_day
+    ep_clean = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0)),
+    )
+    r_plain = judge_case(
+        CROSS_DAY_ROW,
+        {"order_id": CROSS_DAY_ROW["order_id"], "expected_reason": "cross_day", "is_holdout": False, "is_compound": False},
+        ep_clean,
+    )
+    # 含长尾
+    lt_row = {**CLEAN_ROW, "reason": "status_void", "order_status": "canceled"}
+    ep_lt = run_episode(
+        lt_row,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_order=order("canceled"), get_payments=payments((1, 3871)), get_refunds=refunds(0)),
+    )
+    r_lt = judge_case(
+        lt_row,
+        {"order_id": lt_row["order_id"], "expected_reason": "order_void", "is_holdout": False, "is_compound": False},
+        ep_lt,
+    )
+
+    summary = aggregate_metrics([r_plain, r_lt])
+    assert summary["by_long_tail"]["without_long_tail"]["n"] == 1
+    assert summary["by_long_tail"]["with_long_tail"]["n"] == 1
+    assert summary["by_long_tail"]["without_long_tail"]["recall"] == 1.0
+    assert summary["by_long_tail"]["with_long_tail"]["recall"] == 1.0
+
+
+def test_report_renders_long_tail_table_and_dynamic_fault_drill() -> None:
+    """D50：报告第 3 节渲染长尾分层表、第 5 节分列工程崩溃与质量指标并动态读 fault_drill。"""
+    ep = run_episode(CROSS_DAY_ROW, cfg=CFG, params=PARAMS, call=make_call())
+    res = judge_case(
+        CROSS_DAY_ROW,
+        {"order_id": CROSS_DAY_ROW["order_id"], "expected_reason": "cross_day", "is_holdout": False, "is_compound": False},
+        ep,
+    )
+    stats = {
+        "meta": {
+            "generated_at": "2026-12-28T15:00:00",
+            "git_commit": "abc1234",
+            "data_dir": "data/injected",
+            "seed": 42,
+            "sample_requested": 0,
+            "model": "rule-judge-v1",
+            "temperature": 0.0,
+            "disabled_sources": [],
+        },
+        "prematch": {"total": 99441, "matched": 96357, "residual": 3084, "elimination_rate": 0.969},
+        "global_metrics": {"status": "placeholder_w9", "false_positive_per_10k": None, "false_negative_per_10k": None},
+        "fault_drill": {
+            "fault": {
+                "disabled_sources": ["get_payments"],
+                "total": 600,
+                "crashes": 0,
+                "concluded": 200,
+                "coverage_rate": 0.3333,
+                "abstain_rate": 0.6667,
+            }
+        },
+        "summary": aggregate_metrics([res], crashes=0),
+    }
+    md = render_report(stats, [res.to_dict()])
+    assert "### L2 分层披露（按是否含长尾特征）" in md
+    assert "崩溃数（工程）" in md
+    assert "系统故障（拔源 `get_payments`） | 600 | 0 | 200/600" in md
+
+
+def test_evaluate_dataset_records_crashes_and_passes_audit(tmp_path: Path) -> None:
+    """D50：evaluate_dataset 在正常样本下 crashes=0 且口径自查 8/8 PASS。"""
+    oid = CROSS_DAY_ROW["order_id"]
+    residual = pd.DataFrame([CROSS_DAY_ROW])
+    manifest_by_id = {
+        oid: {"order_id": oid, "expected_reason": "cross_day", "is_holdout": False, "is_compound": False}
+    }
+    stats, _ = evaluate_dataset(
+        residual,
+        manifest_by_id,
+        data_dir=tmp_path,
+        cfg=CFG,
+        params=PARAMS,
+        sample=0,
+        seed=42,
+        prematch_stats={"total": 99441, "matched": 96357, "residual": 3084, "elimination_rate": 0.969},
+    )
+    assert stats["summary"]["crashes"] == 0
+    assert stats["audit"]["all_passed"] is True
