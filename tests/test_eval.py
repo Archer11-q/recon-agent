@@ -19,6 +19,7 @@ from eval.judge import (
     judge_case,
 )
 from eval.report import render_report
+from eval.audit import audit_eval_stats, wilson_ci
 from eval.run import evaluate_dataset, main as eval_main
 from tests.test_loop import CLEAN_ROW, CROSS_DAY_ROW, GAP, make_call, order, payments, refunds
 
@@ -214,3 +215,89 @@ def test_cli_eval_run_smoke(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     assert "评测完成" in out
     assert out_md.exists() and out_json.exists()
     assert "## 9. 失败用例清单" in out_md.read_text(encoding="utf-8")
+
+
+def test_wilson_ci_bounds_and_empty() -> None:
+    """95% Wilson 置信区间在 n=0 返回 None，正常样本满足 0 <= lo <= p <= hi <= 1。"""
+    assert wilson_ci(0, 0) is None
+    ci = wilson_ci(26, 30)
+    assert ci is not None
+    lo, hi = ci
+    assert 0.0 <= lo < (26 / 30) < hi <= 1.0
+
+
+def test_audit_passes_all_eight_checks_on_valid_stats() -> None:
+    """规范评测产物（含全局口径、真实基底率、超时计弃权等）必须 8/8 PASS。"""
+    ep = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0)),
+    )
+    res = judge_case(
+        CROSS_DAY_ROW,
+        {"order_id": CROSS_DAY_ROW["order_id"], "expected_reason": "cross_day", "is_holdout": False, "is_compound": False},
+        ep,
+    )
+    stats = {
+        "prematch": {"total": 99441, "matched": 96357, "residual": 3084, "elimination_rate": 0.969},
+        "global_metrics": {"status": "placeholder_w9", "false_positive_per_10k": None, "false_negative_per_10k": None},
+        "summary": aggregate_metrics([res]),
+    }
+    audit = audit_eval_stats(stats, [res])
+    assert audit["all_passed"] is True
+    assert audit["passed_count"] == 8
+
+
+def test_audit_catches_cheating_violations() -> None:
+    """故意制造口径作弊（缺全局口径、50/50 平衡、孤立 ECE、超时算成功）必须被自查器拦截。"""
+    from dataclasses import replace
+
+    ep = run_episode(CROSS_DAY_ROW, cfg=CFG, params=PARAMS, call=make_call())
+    res = judge_case(
+        CROSS_DAY_ROW,
+        {"order_id": CROSS_DAY_ROW["order_id"], "expected_reason": "cross_day", "is_holdout": False, "is_compound": False},
+        ep,
+    )
+    cheating_timeout = replace(res, stop_reason="wall_timeout", status="conclusion", passed=True)
+    summary = aggregate_metrics([cheating_timeout])
+    summary["l2"]["ece"] = 0.05  # 故意塞入孤立 ECE
+    stats = {
+        "prematch": {"elimination_rate": 0.50},  # 故意 50/50 平衡
+        "summary": summary,                      # 故意缺 global_metrics
+    }
+    audit = audit_eval_stats(stats, [cheating_timeout])
+    failed_keys = {c["key"] for c in audit["checks"] if not c["passed"]}
+    assert audit["all_passed"] is False
+    assert {"global_metrics_present", "timeout_is_abstain", "real_base_rate", "no_standalone_ece"} <= failed_keys
+
+
+def test_report_embeds_audit_table_and_wilson_ci() -> None:
+    """报告渲染必须嵌入 95% Wilson 区间与 §7.8 自查表。"""
+    ep = run_episode(CROSS_DAY_ROW, cfg=CFG, params=PARAMS, call=make_call())
+    res = judge_case(
+        CROSS_DAY_ROW,
+        {"order_id": CROSS_DAY_ROW["order_id"], "expected_reason": "cross_day", "is_holdout": False, "is_compound": False},
+        ep,
+    )
+    stats = {
+        "meta": {
+            "generated_at": "2026-12-26T22:00:00",
+            "git_commit": "abc1234",
+            "data_dir": "data/injected",
+            "seed": 42,
+            "sample_requested": 1,
+            "model": "rule-judge-v1",
+            "temperature": 0.0,
+            "disabled_sources": [],
+        },
+        "prematch": {"total": 99441, "matched": 96357, "residual": 3084, "elimination_rate": 0.969},
+        "global_metrics": {"status": "placeholder_w9", "false_positive_per_10k": None, "false_negative_per_10k": None},
+        "summary": aggregate_metrics([res]),
+        "failures_count": 1,
+        "failures": [res.to_dict()],
+    }
+    stats["audit"] = audit_eval_stats(stats, [res])
+    md = render_report(stats, [res.to_dict()])
+    assert "95% Wilson" in md
+    assert "§7.8 常见作弊口径自查表（8/8 PASS）" in md

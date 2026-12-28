@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 from datetime import datetime
+from eval.audit import format_wilson_ci, render_audit_section
 
 
 def get_git_commit() -> str:
@@ -76,12 +77,15 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
         "",
         "## 3. L2 残差集：precision / recall / 弃权率",
         "",
-        f"- **L2 Precision**（分母 = 有真值样本中判有结论单数）："
-        f"`{_fmt_pct(l2['precision'])}`（`{l2['precision_num']}/{l2['precision_den']}`）",
+        "- **L2 Precision**（分母 = 有真值样本中判有结论单数）："
+        f"`{_fmt_pct(l2['precision'])}`（`{l2['precision_num']}/{l2['precision_den']}`，"
+        f"95% Wilson `{format_wilson_ci(l2['precision_num'], l2['precision_den'])}`）",
         f"- **L2 Recall**（分母 = 残差集内真实注入差异单数）："
-        f"`{_fmt_pct(l2['recall'])}`（`{l2['recall_num']}/{l2['recall_den']}`）",
+        f"`{_fmt_pct(l2['recall'])}`（`{l2['recall_num']}/{l2['recall_den']}`，"
+        f"95% Wilson `{format_wilson_ci(l2['recall_num'], l2['recall_den'])}`）",
         f"- **残差集弃权率**（分母 = 全部评测残差单数，超时计弃权）："
-        f"`{_fmt_pct(l2['abstain_rate'])}`（`{l2['abstain']}/{summary['total_residual']}`）",
+        f"`{_fmt_pct(l2['abstain_rate'])}`（`{l2['abstain']}/{summary['total_residual']}`，"
+        f"95% Wilson `{format_wilson_ci(l2['abstain'], summary['total_residual'])}`）",
         "",
         "## 4. risk–coverage 表（占位，待 W9 置信度分箱与 Wilson 区间回填）",
         "",
@@ -147,6 +151,8 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
         if len(failures) > max_failure_rows:
             lines.append(f"\n> 仅展示前 {max_failure_rows} 条，完整 {len(failures)} 条失败用例见 JSON 产物。")
 
+    if stats.get("audit"):
+        lines.extend(render_audit_section(stats["audit"]))
     return "\n".join(lines) + "\n"
 
 

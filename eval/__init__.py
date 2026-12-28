@@ -11,6 +11,7 @@ from eval.judge import (
     set_f1,
 )
 from eval.report import get_git_commit, render_report
+from eval.audit import audit_eval_stats, render_audit_section, wilson_ci
 
 __all__ = [
     "STAGE_ACTION",
@@ -23,4 +24,7 @@ __all__ = [
     "judge_case",
     "render_report",
     "set_f1",
+    "audit_eval_stats",
+    "render_audit_section",
+    "wilson_ci",
 ]

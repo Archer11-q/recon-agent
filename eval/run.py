@@ -17,6 +17,7 @@ import pandas as pd
 from agent.loop import run_episode
 from agent.scoring import build_params, load_config
 from eval.judge import CaseResult, aggregate_metrics, judge_case
+from eval.audit import audit_eval_stats
 from eval.report import build_meta, render_report
 from tools import TOOLS, EvidenceSources, call_tool
 
@@ -64,10 +65,16 @@ def evaluate_dataset(
             disabled_sources=disabled_sources,
         ),
         "prematch": prematch_stats or {},
+        "global_metrics": {
+            "status": "placeholder_w9",
+            "false_positive_per_10k": None,
+            "false_negative_per_10k": None,
+        },
         "summary": summary,
         "failures_count": len(failures),
         "failures": failures,
     }
+    stats["audit"] = audit_eval_stats(stats, results)
     return stats, failures
 
 
@@ -131,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  L2 Recall    = {r_str} ({l2['recall_num']}/{l2['recall_den']})")
     print(f"  弃权率       = {l2['abstain_rate']:.2%} ({l2['abstain']}/{stats['summary']['total_residual']})")
     print(f"  失败归因     = 取证:{stages['取证']} / 判定:{stages['判定']} / 剪枝:{stages['剪枝']} / 动作:{stages['动作']} (共 {len(failures)} 条)")
+    audit = stats["audit"]
+    print(f"  口径自查     = {audit['passed_count']}/{audit['total_count']} {'PASS' if audit['all_passed'] else 'FAIL'}")
     print(f"[eval] 报告已写入 {args.out_report}；统计已写入 {args.out_json}")
     return 0
 
