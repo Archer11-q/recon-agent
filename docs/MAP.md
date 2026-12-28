@@ -51,9 +51,11 @@
 | `actions/confirm.py` | 二次确认两段式编排（`run_two_phase`）与人工确认 CLI（明细卡片防盲审 + 拒绝转部分完成） |
 | `eval/judge.py` | 程序化评测判定器（单因/多因/holdout/自然残差）、四环节失败归因与 L2 指标汇总 |
 | `eval/audit.py` | §7.8 常见作弊口径程序化自查器（8 条红线）与 95% Wilson 置信区间 |
-| `eval/report.py` | 设计文档 §7.7 九节评测报告骨架渲染器（含第 0 节配置、Wilson 区间与 §7.8 自查表） |
+| `eval/prematch_eval.py` | §7.2 L1 预匹配盲区评测器（消除率 / 漏匹配率 / 假对平率 + Wilson 区间） |
+| `eval/report.py` | 设计文档 §7.7 九节评测报告渲染器（自动回填 L1 盲区、Wilson 区间与 §7.8 自查表） |
 | `eval/run.py` | 评测框架统一 CLI 入口（`python -m eval.run --sample 100`），输出 `eval_report.md` 与 `eval_stats.json` |
-| `tests/test_eval.py` | 评测判定器、四环节归因、L2 口径（含超时计弃权）、九节报告与 CLI 烟测 |
+| `tests/test_eval.py` | 评测判定器、四环节归因、L2 口径（含超时计弃权）、自查器、九节报告与 CLI 烟测 |
+| `tests/test_prematch_eval.py` | L1 预匹配盲区评测（0 漏匹配 / 0 假对平、违规检出、报告第 2 节回填）单测 |
 | `tests/test_integration.py` | 6 类主线 + 双因复合 + 3 类 holdout + 循环-动作两段式端到端集成测试 + CLI 烟测 |
 | `tests/test_trace.py` | JSONL trace 读写、标签过滤、脱敏、重放与 holdout 统计单测 |
 | `tests/test_actions.py` | 动作层幂等键、连提 5 次入账恒为 1、结论映射、两段式确认/拒绝、后置回滚与 §7.5 四条断言单测 |
@@ -100,7 +102,8 @@
 - 已完成（D46）：**全链路打点补全 + 系统故障演练** —— `gap`/`abstain`/`retry`/`degraded` 标签补全与 `.jsonl`/`.json` 秒级重放、`disabled_sources` 拔掉 `get_payments` 600 笔 0 崩溃（弃权率 8.83%→66.67%，`162 passed`）。
 - 已完成（D47）：**评测框架骨架** —— `eval/` 程序化判定与四环节归因、`python -m eval.run --sample 100` 产出 §7.7 九节报告（L2 Precision 96.30% / Recall 86.67% / 弃权率 34.00%，`169 passed`）。
 - 已完成（D48）：**§7.8 作弊口径自查 + Wilson 区间（W8 收口）** —— `eval/audit.py` 8/8 PASS 程序化过检 + L2 三指标 95% Wilson 区间（`173 passed`）。
-- 未开始：W9 全量评测与优化轮（D49 预匹配盲区评测 §7.2 起）。
+- 已完成（D49）：**L1 预匹配盲区评测（§7.2）** —— 消除率 97.71%/96.90%、漏匹配率 0/200（`[0.00%, 1.88%]`）、假对平率 0/96357（809 注入全拦进残差），自动回填报告第 2 节（`177 passed`）。
+- 未开始：W9 全量评测与优化轮（D50 L2 全量分层评测起）。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

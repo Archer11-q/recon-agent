@@ -312,3 +312,20 @@
   - **残差弃权率**：**34.00%**（34/100，95% Wilson `[25.46%, 43.72%]`）
   - **§7.8 口径自查**：**8/8 PASS**
 - 判据对照：小样三指标初值与 95% Wilson 区间齐备，8 条作弊红线程序化自查 8/8 PASS，离线单测覆盖正常全过与故意违规拦截（173 passed）；W8 项目代码里程碑收口。
+
+## D49 · L1 预匹配盲区评测（§7.2 漏匹配率 / 假对平率 / 消除率终值定格）
+
+- 命令：`pytest -q`（**177 passed**，+4 `test_prematch_eval.py`）；
+  `python -m eval.prematch_eval --probe-n 200 --seed 42 --out data/d49_prematch_eval.json`；
+  `python -m eval.run --sample 100`
+- 新增与改动：
+  - `eval/prematch_eval.py`：实现 §7.2 预匹配盲区评测器，构造 200 条严格落在 `configs/prematch.yaml` 合法阈值内的「应匹配」边界探针（精确一致 / 延迟 ±3 天 / 容差 ±1 分）测漏匹配率，同时核验全量 809 条 `manifest.jsonl` 注入真值与 200 条刚好越界 1 单位探针的假对平率；全部指标统一附 95% Wilson 置信区间，落盘 `data/d49_prematch_eval.json`
+  - `eval/run.py` & `eval/report.py`：自动加载 `data/d49_prematch_eval.json` 回填报告第 2 节，替换“待 W9 回填”占位
+- **L1 预匹配终值定格（seed=42，来源 `data/d49_prematch_eval.json`）**：
+  - **基线消除率**：**97.71%**（`97166/99441`，95% Wilson `[97.62%, 97.80%]`）
+  - **注入消除率**：**96.90%**（`96357/99441`，95% Wilson `[96.79%, 97.00%]`）
+  - **预匹配漏匹配率**：**0.00%**（`0/200`，95% Wilson `[0.00%, 1.88%]`）
+  - **注入假对平率**（分母 = `injected/matched.parquet` 总数）：**0.0000%**（`0/96357`，95% Wilson `[0.00%, 0.00%]`；809 条注入真值 100% 被拦进残差）
+  - **越界探针假对平率**：**0.00%**（`0/200`，95% Wilson `[0.00%, 1.88%]`）
+- 踩过的坑：`eval/__init__.py` 提前 import CLI 模块 `eval.prematch_eval` 会触发 `python -m` 的 `runpy` 二次导入 `RuntimeWarning`（同 D35 `agent/__init__.py` 坑），已从 `eval/__init__.py` 移除，CLI 零告警。
+- 判据对照：L1 消除率 / 漏匹配率 / 假对平率三数字全部产出且分子分母与 95% Wilson 区间可追溯，报告第 2 节自动回填通过。
