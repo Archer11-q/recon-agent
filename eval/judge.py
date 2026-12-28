@@ -60,6 +60,7 @@ class CaseResult:
     tokens_used: int
     elapsed_s: float
     has_long_tail: bool = False
+    confidence_score: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -105,6 +106,37 @@ def is_long_tail_row(row: dict, sample_group: str) -> bool:
     if str(row.get("reason") or "") == "time_out_of_window":
         return True
     return False
+
+
+def compute_confidence_score(
+    ep: Episode,
+    *,
+    total_hypotheses: int = 6,
+    w1: float = 0.4,
+    w2: float = 0.3,
+    w3: float = 0.3,
+) -> float:
+    """设计文档 §7.3 置信度分数：w1·证据完整度 + w2·(1/剩余假设数) + w3·证伪比例。"""
+    # 证据完整度（0 / 0.5 / 1.0）
+    has_ok = any(isinstance(v, dict) and v.get("status") == "ok" for v in ep.evidence.values())
+    if has_ok and not ep.missing:
+        completeness = 1.0
+    elif has_ok and ep.missing:
+        completeness = 0.5
+    else:
+        completeness = 0.0
+
+    # 剩余假设数：结论数 + 未决数，越少越确定；弃权且无结论时至少保留未知项或总假设数
+    remaining_n = len(ep.reasons) + len(ep.unknown)
+    if remaining_n <= 0:
+        remaining_n = max(1, total_hypotheses - len(ep.excluded))
+    inv_remaining = 1.0 / max(1, remaining_n)
+
+    # 证伪比例：被排除的假设占总假设集的比例
+    refute_ratio = min(1.0, len(ep.excluded) / max(1, total_hypotheses))
+
+    score = w1 * completeness + w2 * inv_remaining + w3 * refute_ratio
+    return round(min(1.0, max(0.0, score)), 4)
 
 
 def _check_action_plan(order_id: str, reasons: list[str], row: dict) -> str | None:
@@ -154,6 +186,7 @@ def judge_case(row: dict, manifest_item: dict | None, ep: Episode) -> CaseResult
     sample_group, expected = _resolve_expectation(manifest_item)
     predicted = set(ep.reasons) if ep.status == CONCLUSION else set()
     long_tail = is_long_tail_row(row, sample_group)
+    conf_score = compute_confidence_score(ep)
 
     # 基线自然残差无注入真值：仅记录运行结果，不强行判对错
     if sample_group == "baseline_natural":
@@ -175,6 +208,7 @@ def judge_case(row: dict, manifest_item: dict | None, ep: Episode) -> CaseResult
             tokens_used=ep.tokens_used,
             elapsed_s=ep.elapsed_s,
             has_long_tail=long_tail,
+            confidence_score=conf_score,
         )
 
     # holdout 开放世界：期望弃权，给出 6 类之一结论视为误报
@@ -199,6 +233,7 @@ def judge_case(row: dict, manifest_item: dict | None, ep: Episode) -> CaseResult
             tokens_used=ep.tokens_used,
             elapsed_s=ep.elapsed_s,
             has_long_tail=long_tail,
+            confidence_score=conf_score,
         )
 
     # 单因 / 多因注入：按真值计算 exact / recall / set_f1
@@ -235,6 +270,7 @@ def judge_case(row: dict, manifest_item: dict | None, ep: Episode) -> CaseResult
         tokens_used=ep.tokens_used,
         elapsed_s=ep.elapsed_s,
         has_long_tail=long_tail,
+        confidence_score=conf_score,
     )
 
 

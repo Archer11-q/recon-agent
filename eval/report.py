@@ -39,6 +39,8 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
     prematch_eval = stats.get("prematch_eval") or {}
     fault_drill = stats.get("fault_drill") or {}
     by_long_tail = summary.get("by_long_tail") or {}
+    rc_data = stats.get("risk_coverage") or {}
+    global_m = stats.get("global_metrics") or {}
     cost = summary["cost_latency"]
     stages = summary["failure_by_stage"]
 
@@ -121,12 +123,50 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
 
     lines.extend([
         "",
-        "## 4. risk–coverage 表（占位，待 W9 置信度分箱与 Wilson 区间回填）",
+        "## 4. risk–coverage 表与置信度分箱单调性验证",
         "",
-        "| 分层 | n | risk@80% | coverage@5%risk | 95% Wilson 区间 |",
-        "|---|---:|---|---|---|",
-        "| 含长尾特征 | 待填 | 待填 | 待填 | 待填 |",
-        "| 不含长尾特征 | 待填 | 待填 | 待填 | 待填 |",
+    ])
+
+    if rc_data.get("overall"):
+        ov = rc_data["overall"]
+        lines.append(f"- **分箱单调性结论（全体有真值样本 `n={ov['n']}`）**：`{ov['r6_note']}`")
+        lines.append("")
+        lines.append("| 分层 | n | 单调性 | risk@80%（95% Wilson） | coverage@5%risk | R6 降级（弃权率 / 误报率） |")
+        lines.append("|---|---:|---|---|---|---|")
+        for label, key in (("全体有真值", "overall"), ("含长尾特征", "with_long_tail"), ("不含长尾特征", "without_long_tail")):
+            st = rc_data.get(key)
+            if not st:
+                continue
+            mono_s = "PASS" if st["monotonic"] else "FAIL (R6)"
+            if st["r6_degraded"]:
+                r80_s = "未完成 (R6)"
+                c5_s = "未完成 (R6)"
+            else:
+                r80_s = f"{_fmt_pct(st['risk_at_80'])} (`{st['risk_at_80_num']}/{st['risk_at_80_den']}`, {st['risk_at_80_wilson_95']})"
+                c5_s = _fmt_pct(st["coverage_at_5pct_risk"])
+            fb_s = f"{_fmt_pct(st['fallback_abstain_rate'])} / {_fmt_pct(st['fallback_fp_rate'])}"
+            lines.append(f"| {label} | {st['n']} | {mono_s} | {r80_s} | {c5_s} | {fb_s} |")
+
+        lines.extend([
+            "",
+            "### 置信度分箱明细（全体有真值样本）",
+            "",
+            "| 分数分箱 | n | 错误数 | 错误率 | 95% Wilson 区间 |",
+            "|---|---:|---:|---:|---|",
+        ])
+        for b in ov["bins"]:
+            lines.append(
+                f"| `{b['bin']}` | {b['n']} | {b['errors']} | {_fmt_pct(b['error_rate'])} | `{b['wilson_95_str']}` |"
+            )
+    else:
+        lines.extend([
+            "| 分层 | n | risk@80% | coverage@5%risk | 95% Wilson 区间 |",
+            "|---|---:|---|---|---|",
+            "| 含长尾特征 | 待填 | 待填 | 待填 | 待填 |",
+            "| 不含长尾特征 | 待填 | 待填 | 待填 | 待填 |",
+        ])
+
+    lines.extend([
         "",
         "## 5. 复合故障分层表",
         "",
@@ -171,10 +211,28 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
         f"- **tokens per resolved**：`{cost['tokens_per_resolved'] if cost['tokens_per_resolved'] is not None else '-'}`",
         f"- **P95 端到端延迟**：`{cost['p95_elapsed_s']}s`",
         "",
-        "## 8. 全局口径：每万笔误报 / 漏报（占位，待 W9 按真实基底率回填）",
+        "## 8. 全局口径：每万笔误报 / 漏报（按真实基底率，含 L1 盲区）",
         "",
-        "- **每万笔误报**：`待 W9 全量评测回填`",
-        "- **每万笔漏报（含 L1 盲区）**：`待 W9 全量评测回填`",
+        (
+            f"- **基底原始单总数**：`{global_m['total_orders']}`"
+            if global_m.get("status") == "computed"
+            else "- **基底原始单总数**：`待 W9 全量评测回填`"
+        ),
+        (
+            f"- **每万笔全局误报**：`{global_m['false_positive_per_10k']} / 万笔`"
+            f"（`{global_m['false_positive_count']}/{global_m['total_orders']}`，"
+            f"95% Wilson `{global_m['false_positive_per_10k_wilson_95']}`）"
+            if global_m.get("status") == "computed"
+            else "- **每万笔误报**：`待 W9 全量评测回填`"
+        ),
+        (
+            f"- **每万笔全局漏报（含 L1 盲区）**：`{global_m['false_negative_per_10k']} / 万笔`"
+            f"（总计 `{global_m['total_false_negative_count']}` = L2 可见漏报 `{global_m['l2_false_negative_count']}` "
+            f"+ L1 盲区假对平 `{global_m['l1_blind_false_negative_count']}`，"
+            f"95% Wilson `{global_m['false_negative_per_10k_wilson_95']}`）"
+            if global_m.get("status") == "computed"
+            else "- **每万笔漏报（含 L1 盲区）**：`待 W9 全量评测回填`"
+        ),
         "",
         "## 9. 失败用例清单（按环节归因）",
         "",

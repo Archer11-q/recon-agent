@@ -18,6 +18,7 @@ from agent.loop import run_episode
 from agent.scoring import build_params, load_config
 from eval.judge import CaseResult, aggregate_metrics, judge_case
 from eval.audit import audit_eval_stats
+from eval.risk_coverage import compute_global_metrics, evaluate_risk_coverage
 from eval.report import build_meta, render_report
 from tools import TOOLS, EvidenceSources, call_tool
 
@@ -74,11 +75,8 @@ def evaluate_dataset(
         "prematch": prematch_stats or {},
         "prematch_eval": prematch_eval or {},
         "fault_drill": fault_drill or {},
-        "global_metrics": {
-            "status": "placeholder_w9",
-            "false_positive_per_10k": None,
-            "false_negative_per_10k": None,
-        },
+        "risk_coverage": evaluate_risk_coverage(results),
+        "global_metrics": compute_global_metrics(summary, prematch_stats, prematch_eval),
         "summary": summary,
         "failures_count": len(failures),
         "failures": failures,
@@ -166,6 +164,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  失败归因     = 取证:{stages['取证']} / 判定:{stages['判定']} / 剪枝:{stages['剪枝']} / 动作:{stages['动作']} (共 {len(failures)} 条)")
     audit = stats["audit"]
     print(f"  口径自查     = {audit['passed_count']}/{audit['total_count']} {'PASS' if audit['all_passed'] else 'FAIL'}")
+    rc_ov = stats["risk_coverage"]["overall"]
+    gm = stats["global_metrics"]
+    if rc_ov["r6_degraded"]:
+        print(f"  Risk-Cov     = R6 降级（分箱不单调 → 弃权率={rc_ov['fallback_abstain_rate']:.2%} / 误报率={rc_ov['fallback_fp_rate']:.2%}）")
+    else:
+        print(f"  Risk-Cov     = 单调通过 | risk@80%={rc_ov['risk_at_80']:.2%} | coverage@5%risk={rc_ov['coverage_at_5pct_risk']:.2%}")
+    if gm.get("status") == "computed":
+        print(
+            f"  全局每万笔   = 误报 {gm['false_positive_per_10k']}/万 | "
+            f"漏报 {gm['false_negative_per_10k']}/万 (L2={gm['l2_false_negative_count']} + L1盲区={gm['l1_blind_false_negative_count']})"
+        )
     print(f"[eval] 报告已写入 {args.out_report}；统计已写入 {args.out_json}")
     return 0
 
