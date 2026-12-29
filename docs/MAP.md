@@ -16,8 +16,10 @@
     ├── agent/                  诊断层：假设集与取证排序（D34 起）
     ├── actions/                动作层（L3）：幂等键与 SQLite mock 账本（D40 起）
     ├── eval/                   评测框架（§7 骨架）：判定器、四环节归因与九节报告（D47 起）
-    ├── tests/                  单测
-    ├── scripts/run_all.sh      一条命令跑全链
+    ├── api/                    v2.0 Web Workbench FastAPI + SSE 薄封装接入层
+    ├── web/                    v2.0 Web Workbench 前端中台（React 18 + TS + AntD 5 + Recharts）
+    ├── tests/                  单测（含 v2.0 API 端到端测试）
+    ├── scripts/                run_all.sh 一键全链脚本 & dev_workbench.sh 中台启动脚本
     ├── data/                   产物（不入库）
     └── docs/                   设计基线、口径、报告
 
@@ -66,6 +68,10 @@
 | `tests/test_trace.py` | JSONL trace 读写、标签过滤、脱敏、重放与 holdout 统计单测 |
 | `tests/test_actions.py` | 动作层幂等键、连提 5 次入账恒为 1、结论映射、两段式确认/拒绝、后置回滚与 §7.5 四条断言单测 |
 | `tests/test_checkpoint.py` | run 状态机、断点续跑零重复取证、恢复幂等校验与真实双进程强杀续跑验收单测 |
+| `api/app.py` / `api/auth.py` / `api/dataset_loader.py` / `api/storage.py` | v2.0 FastAPI 应用入口、角色模拟鉴权（`finance_ops` / `finance_lead`）、双数据集 Parquet 缓存与 SQLite 状态元库 |
+| `api/routes_*.py` | 总览 KPI 与评测聚合、三账五表分页与四表联查、SSE 实时诊断与证据包导出、L3 调账审批回滚/幂等、批量断点续跑路由 |
+| `web/src/pages/*.tsx` | 财务对账中台 7 大页面（登录、总览、三账联查、残差诊断工作台、调账审批、批量续跑、评测对照中心，炭黑琥珀金主题） |
+| `tests/test_api_workbench.py` | v2.0 Web Workbench 全链路 API 端到端单测（鉴权、双数据集、联查、SSE、拔源、审批回滚/幂等、批量续跑、证据导出） |
 
 ## 数据流
 
@@ -116,12 +122,14 @@
 - 已完成（D55）：**收口①（README 终版 + PROVENANCE 定稿 + Docker 本地化）** —— 专业版 README（Badges + Mermaid 架构图 + 文档索引）、回填 `MANIFEST.sha256`、`Dockerfile`/`docker-compose.yml` 容器内实测 `190 passed`。
 - 已完成（D56）：**收口②（干净 venv 陌生人验收）** —— 异版本 CPython 3.12.16 全新 venv 严格照 README 五步 47s 全链零报错通过（`190 passed`）。
 - 已完成（收口增补）：**§4 置信度校准 + DeepSeek 对照评测** —— 消除 R6（三档分箱 `37.50% → 9.33% → 0.00%`，`risk@80%=8.49%`、`cov@5%=28.43%`），补齐 120 条真实 DeepSeek vs 规则对照表（`194 passed`）。
+- 已完成（v2.0 Web Workbench）：**财务对账管理中台**（`feat/web-workbench` 分支）—— `api/` FastAPI + SSE 薄封装与 `web/` React 18 + AntD 5 七大页面（炭黑琥珀金主题），全量 `199 passed` + `scripts/run_all.sh` 全绿 + 实机浏览器 7/7 端到端验收通过。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 
 ## 常用命令
 
     bash scripts/run_all.sh
+    bash scripts/dev_workbench.sh
     python -m pipeline.build | check | prematch | audit_matched | prematch_grid
     python -m injector.generate | verify
     pytest -q

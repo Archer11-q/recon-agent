@@ -179,11 +179,34 @@ recon-agent/
 ├── agent/          # 6 类假设判定、排序、诊断循环、SQLite checkpoint 与 Langfuse/JSONL 可观测
 ├── actions/        # SHA-256 幂等键、SQLite mock 账本、两段式确认 CLI 与 §7.5 四条断言
 ├── eval/           # 四环节归因、§7.8 自查器、L1 盲区评测、risk–coverage、v1/v2 对比与九节报告
-├── tests/          # 194 条全离线 pytest 单测与集成回归
-├── scripts/        # run_all.sh 一键全链脚本
+├── api/            # v2.0 FastAPI + SSE 薄封装接入层（鉴权、双数据集、诊断流、审批、续跑、评测聚合）
+├── web/            # v2.0 React 18 + TypeScript + Vite + Ant Design 5 财务对账管理中台
+├── tests/          # 199 条全离线 pytest 单测与集成回归（含 5 条 Web API 端到端测试）
+├── scripts/        # run_all.sh 一键全链脚本、dev_workbench.sh 中台一键启动脚本
 └── docs/           # 设计基线、终版评测报告、规则表与工程日志
 ```
 
 </details>
 
-> **v1.0 范围边界**：单机 CLI，不含前端界面、公网部署、真实资金操作、真实企业数据、模型微调、多智能体编排与 MCP 化。
+---
+
+## v2.0 财务对账管理中台（Web Workbench）
+
+> 分支 `feat/web-workbench` 在零修改 v1.0 核心算法与评测口径的前提下，新增 `api/`（FastAPI + SSE）与 `web/`（React 18 + TypeScript + Ant Design 5 + Recharts）本地单机财务中台，100% 读取仓内真实 Parquet / JSON / SQLite 数据，金额全程由后端以整数分与 `Decimal` 字符串下发。
+
+### 安装与一键启动
+
+```bash
+# 1. 安装 Web 后端增量依赖（保留 v1.0 最小依赖基线）
+uv pip install -r requirements-web.txt
+
+# 2. 安装前端依赖
+(cd web && npm install)
+
+# 3. 一键拉起 FastAPI (8000) + Vite 前端 (5173)
+bash scripts/dev_workbench.sh
+```
+
+打开 `http://localhost:5173/`（默认自动填充演示账号 `finance_lead / demo1234`，右上角支持一键切换「财务主管 / 财务专员」与「注入演练集 / 基线集」；Swagger 接口文档位于 `http://localhost:8000/docs`）。
+
+> **v1.0 基线边界**：单机 CLI，不含真实资金操作、真实企业数据、公网部署、模型微调、多智能体编排与 MCP 化；v2.0 Web Workbench 同样严格限于本地单机演示，无真实资金操作。
