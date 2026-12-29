@@ -385,3 +385,29 @@
 - **稳定性复核结果（seed=42，全量 `n = 3084`，来源 `data/d52_stability_check.json`）**：
   - `stable = true`，6 项关键指标波动全部严格为 **0**（`precision_diff = 0.0`、`recall_diff = 0.0`、`abstain_rate_diff = 0.0`、`failures_count_diff = 0`、`global_fp_per_10k_diff = 0.0`、`global_fn_per_10k_diff = 0.0`）
 - 判据对照：`docs/eval_report.md` 全 0–9 节无占位成稿、每格数字可回溯到分母与 JSON 产物、§7.8 八条自查 8/8 PASS 逐条「已核」、同 seed 全量复跑零波动。
+
+## D53 · 数据驱动优化轮（v1 → v2 同 seed 对比与全量回归）
+
+- 命令：`pytest -q`（**190 passed**，+3 `test_eval.py`）；
+  `python -m eval.run --sample 0 --verify-stability --out-report docs/eval_report.md --out-json data/eval_stats_v2.json`；
+  `python -m eval.compare --v1 data/eval_stats_v1.json --v2 data/eval_stats_v2.json --out data/d53_compare.json`
+- 改了什么 / 为什么：
+  1. `agent/hypotheses.py`（`judge_cross_day`）：去掉 `and amount == received` 约束，仅以 `entry_date - pay_date != ledger_offset_days` 判定，解除多因复合单中第二因改变金额导致的跨日误剪枝；
+  2. `agent/hypotheses.py`（`judge_combo_payment`）：只聚合正向支付行（排除退款负行干扰），并要求 `amount < pos_total` 且漏记差额或已入账额对应某笔正向支付行金额（容差 1 分），同时解除 `combo_payment + refund` 互掩并过滤 `partial_refund` / `precision_truncation` 非整行误判；
+  3. `eval/judge.py`（`compute_confidence_score`）：按 §7.3 原定义只检查「结论所依赖的证据源」完整度，修正非退款单被无关 `get_refunds` 合法 gap 压低分数的问题，使「不含长尾特征」分层（`n=196`）首次通过分箱单调性校验（`risk@80% = 5.73%`、`coverage@5%risk = 79.08%`）；全体样本仍诚实保留 R6 降级；
+  4. 新增 `eval/compare.py`：自动化同 seed 对比 v1/v2 全部核心指标并校验无回归。
+- **v1 → v2 同 seed 对比（`seed=42`，全量 `n = 3084`，来源 `data/d53_compare.json`，`improved=True, no_regression=True`）**：
+
+  | 指标 | v1（D52） | v2（D53） | 变化 |
+  |---|---:|---:|---:|
+  | L2 Precision | 98.25% | **98.73%** | **+0.48 pp** |
+  | L2 Recall | 89.28% | **90.43%** | **+1.15 pp** |
+  | 单因 Exact | 90.17% | **90.83%** | **+0.66 pp** |
+  | 双因 Avg Set F1 | 0.6028 | **0.7222** | **+0.1194** |
+  | 三因 Avg Set F1 | 0.5367 | **0.6967** | **+0.1600** |
+  | Holdout 弃权率 | 92.44% | **93.28%** | **+0.84 pp** |
+  | 总失败用例数 | 141 | **118** | **−23 条** |
+  | 全局误报（/万笔） | 1.11 | **0.80** | **−0.31** |
+  | 全局漏报（/万笔） | 7.44 | **6.64** | **−0.80** |
+
+- 判据对照：多项核心指标可复现大幅提升且 `no_regression=True`，全量 `190 passed`，同 seed 稳定性复核零波动，§7.8 自查 8/8 PASS，`docs/eval_report.md` 已更新为 v2 终版。

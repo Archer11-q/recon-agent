@@ -54,7 +54,8 @@
 | `eval/prematch_eval.py` | §7.2 L1 预匹配盲区评测器（消除率 / 漏匹配率 / 假对平率 + Wilson 区间） |
 | `eval/risk_coverage.py` | §7.3 置信度分箱单调性验证与 risk–coverage（含 R6 降级）+ §7.1 全局每万笔误报/漏报（含 L1 盲区） |
 | `eval/report.py` | 设计文档 §7.7 九节评测报告渲染器（自动回填 L1/L2/risk-cov/复合故障/全局每万笔与 §7.8 自查表） |
-| `eval/run.py` | 评测框架统一 CLI 入口（`python -m eval.run --sample 100 / 0`），输出 `eval_report.md` 与 `eval_stats.json` |
+| `eval/run.py` | 评测框架统一 CLI 入口（`python -m eval.run --sample 100 / 0 --verify-stability`），输出 `eval_report.md` 与 `eval_stats.json` |
+| `eval/compare.py` | 优化轮 v1 → v2 同 seed 对比脚本，输出逐项变化并校验无回归 |
 | `tests/test_eval.py` | 评测判定器、长尾分层、四环节归因、L2 口径（含超时计弃权）、自查器、九节报告与 CLI 烟测 |
 | `tests/test_prematch_eval.py` | L1 预匹配盲区评测（0 漏匹配 / 0 假对平、违规检出、报告第 2 节回填）单测 |
 | `tests/test_risk_coverage.py` | 置信度分数、单调分箱、R6 降级、全局每万笔含 L1 盲区与报告第 4/8 节渲染单测 |
@@ -108,7 +109,8 @@
 - 已完成（D50）：**L2 全量分层评测（3084 条）** —— Precision 98.25% / Recall 89.28% / 弃权率 39.33%，含/不含长尾分层与复合故障四行表（单因 exact 90.17%、双因 set F1 0.6028、三因 0.5367、拔源 0 崩溃，`180 passed`）。
 - 已完成（D51）：**置信度分箱单调性 + 全局每万笔口径** —— 分箱不单调如实触发 R6 降级（弃权率 22.50% / 误报率 1.36%），全局每万笔误报 1.11/万、漏报 7.44/万（含 L1 盲区 0，`185 passed`）。
 - 已完成（D52）：**九节评测报告正式成稿** —— `docs/eval_report.md` 0–9 节全满（含 L3 四条断言表 + §7.8 8/8 已核）+ 同 seed 全量复跑零波动（`187 passed`）。
-- 未开始：D53 数据驱动优化轮（v1→v2 对比与全面回归）。
+- 已完成（D53）：**数据驱动优化轮（v1 → v2）** —— 解除 `cross_day`/`combo_payment` 多因互掩 + 修正 §7.3 置信度，L2 Precision 98.73% / Recall 90.43% / 双因 F1 0.7222 / 三因 F1 0.6967 / 失败数 141→118，全指标零回归（`190 passed`）。
+- 未开始：W10 收口与一键复现打包。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

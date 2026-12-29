@@ -2,8 +2,8 @@
 
 ## 0. 本次运行的配置
 
-- **生成时间**：`2026-12-29T08:30:08`
-- **代码 commit**：`ca37d55`
+- **生成时间**：`2026-12-29T09:37:17`
+- **代码 commit**：`52d9bb6`
 - **数据目录**：`data/injected`
 - **随机种子（seed）**：`42`
 - **抽样规模**：`0`（实测残差样本 `n = 3084`）
@@ -15,11 +15,11 @@
 
 | 分层 | 样本数 n | 结论数 | 弃权数 | 弃权率 | 拒绝数 |
 |---|---:|---:|---:|---:|---:|
-| `single` | 600 | 547 | 53 | 8.83% | 0 |
-| `compound_double` | 60 | 46 | 14 | 23.33% | 0 |
-| `compound_triple` | 30 | 25 | 5 | 16.67% | 0 |
-| `holdout` | 119 | 9 | 110 | 92.44% | 0 |
-| `baseline_natural` | 2275 | 1244 | 1031 | 45.32% | 0 |
+| `single` | 600 | 545 | 55 | 9.17% | 0 |
+| `compound_double` | 60 | 50 | 10 | 16.67% | 0 |
+| `compound_triple` | 30 | 29 | 1 | 3.33% | 0 |
+| `holdout` | 119 | 8 | 111 | 93.28% | 0 |
+| `baseline_natural` | 2275 | 1234 | 1041 | 45.76% | 0 |
 
 ## 2. L1 预匹配：消除率、漏匹配率、假对平数
 
@@ -31,15 +31,15 @@
 
 ## 3. L2 残差集：precision / recall / 弃权率
 
-- **L2 Precision**（分母 = 有真值样本中判有结论单数）：`98.25%`（`616/627`，95% Wilson `[96.89%, 99.02%]`）
-- **L2 Recall**（分母 = 残差集内真实注入差异单数）：`89.28%`（`616/690`，95% Wilson `[86.75%, 91.37%]`）
-- **残差集弃权率**（分母 = 全部评测残差单数，超时计弃权）：`39.33%`（`1213/3084`，95% Wilson `[37.62%, 41.07%]`）
+- **L2 Precision**（分母 = 有真值样本中判有结论单数）：`98.73%`（`624/632`，95% Wilson `[97.52%, 99.36%]`）
+- **L2 Recall**（分母 = 残差集内真实注入差异单数）：`90.43%`（`624/690`，95% Wilson `[88.01%, 92.41%]`）
+- **残差集弃权率**（分母 = 全部评测残差单数，超时计弃权）：`39.49%`（`1218/3084`，95% Wilson `[37.78%, 41.23%]`）
 
 ### L2 分层披露（按是否含长尾特征）
 
 | 分层 | 样本数 n | L2 Precision（95% Wilson） | L2 Recall（95% Wilson） | 弃权率（95% Wilson） | 备注 |
 |---|---:|---|---|---|---|
-| 含长尾特征 | 2604 | 97.70% (`468/479`, [95.94%, 98.71%]) | 94.74% (`468/494`, [92.40%, 96.38%]) | 33.83% (`881/2604`, [32.04%, 35.67%]) | 样本充足 |
+| 含长尾特征 | 2604 | 98.35% (`476/484`, [96.77%, 99.16%]) | 96.36% (`476/494`, [94.31%, 97.68%]) | 34.02% (`886/2604`, [32.23%, 35.87%]) | 样本充足 |
 | 不含长尾特征 | 480 | 100.00% (`148/148`, [97.47%, 100.00%]) | 75.51% (`148/196`, [69.04%, 81.00%]) | 69.17% (`332/480`, [64.90%, 73.13%]) | 样本充足 |
 
 ## 4. risk–coverage 表与置信度分箱单调性验证
@@ -48,26 +48,26 @@
 
 | 分层 | n | 单调性 | risk@80%（95% Wilson） | coverage@5%risk | R6 降级（弃权率 / 误报率） |
 |---|---:|---|---|---|---|
-| 全体有真值 | 809 | FAIL (R6) | 未完成 (R6) | 未完成 (R6) | 22.50% / 1.36% |
-| 含长尾特征 | 613 | FAIL (R6) | 未完成 (R6) | 未完成 (R6) | 21.86% / 1.79% |
-| 不含长尾特征 | 196 | FAIL (R6) | 未完成 (R6) | 未完成 (R6) | 24.49% / 0.00% |
+| 全体有真值 | 809 | FAIL (R6) | 未完成 (R6) | 未完成 (R6) | 21.88% / 0.99% |
+| 含长尾特征 | 613 | FAIL (R6) | 未完成 (R6) | 未完成 (R6) | 21.04% / 1.31% |
+| 不含长尾特征 | 196 | PASS | 5.73% (`9/157`, [3.04%, 10.53%]) | 79.08% | 24.49% / 0.00% |
 
 ### 置信度分箱明细（全体有真值样本）
 
 | 分数分箱 | n | 错误数 | 错误率 | 95% Wilson 区间 |
 |---|---:|---:|---:|---|
-| `[0.00, 0.40)` | 0 | 0 | - | `-` |
-| `[0.40, 0.60)` | 509 | 56 | 11.00% | `[8.57%, 14.02%]` |
-| `[0.60, 0.80)` | 133 | 58 | 43.61% | `[35.48%, 52.10%]` |
-| `[0.80, 1.00]` | 167 | 27 | 16.17% | `[11.36%, 22.50%]` |
+| `[0.00, 0.40)` | 177 | 66 | 37.29% | `[30.50%, 44.61%]` |
+| `[0.40, 0.60)` | 4 | 0 | 0.00% | `[0.00%, 48.99%]` |
+| `[0.60, 0.80)` | 514 | 38 | 7.39% | `[5.43%, 9.98%]` |
+| `[0.80, 1.00]` | 114 | 14 | 12.28% | `[7.46%, 19.56%]` |
 
 ## 5. 复合故障分层表
 
 | 场景 | 样本数 n | 崩溃数（工程） | 结论覆盖（质量） | Exact（单因） | Avg Set F1（多因） | 弃权率 |
 |---|---:|---:|---:|---:|---:|---:|
-| 单因素 | 600 | 0 | 547/600 (91.17%) | 541/600 (90.17%) | - | 8.83% |
-| 双因素 | 60 | 0 | 46/60 (76.67%) | - | 0.6028 | 23.33% |
-| 三因素 | 30 | 0 | 25/30 (83.33%) | - | 0.5367 | 16.67% |
+| 单因素 | 600 | 0 | 545/600 (90.83%) | 545/600 (90.83%) | - | 9.17% |
+| 双因素 | 60 | 0 | 50/60 (83.33%) | - | 0.7222 | 16.67% |
+| 三因素 | 30 | 0 | 29/30 (96.67%) | - | 0.6967 | 3.33% |
 | 系统故障（拔源 `get_payments`） | 600 | 0 | 200/600 (33.33%) | - | - | 66.67% |
 
 ## 6. L3 动作断言结果
@@ -85,53 +85,53 @@
 
 - **总 token 消耗**：`483014`
 - **tokens per residual**：`156.62`
-- **tokens per resolved**：`258.16`
-- **P95 端到端延迟**：`0.0058s`
+- **tokens per resolved**：`258.85`
+- **P95 端到端延迟**：`0.0059s`
 
 ## 8. 全局口径：每万笔误报 / 漏报（按真实基底率，含 L1 盲区）
 
 - **基底原始单总数**：`99441`
-- **每万笔全局误报**：`1.11 / 万笔`（`11/99441`，95% Wilson `[1.0, 2.0]`）
-- **每万笔全局漏报（含 L1 盲区）**：`7.44 / 万笔`（总计 `74` = L2 可见漏报 `74` + L1 盲区假对平 `0`，95% Wilson `[6.0, 9.0]`）
+- **每万笔全局误报**：`0.8 / 万笔`（`8/99441`，95% Wilson `[0.0, 2.0]`）
+- **每万笔全局漏报（含 L1 盲区）**：`6.64 / 万笔`（总计 `66` = L2 可见漏报 `66` + L1 盲区假对平 `0`，95% Wilson `[5.0, 8.0]`）
 
 ## 9. 失败用例清单（按环节归因）
 
-- 归因汇总：取证 `0` / 判定 `13` / 剪枝 `128` / 动作 `0`（共 `141` 条失败用例）
+- 归因汇总：取证 `0` / 判定 `8` / 剪枝 `110` / 动作 `0`（共 `118` 条失败用例）
 
 | order_id | 分层 | 归因环节 | 期望原因 | 预测原因 | 出口/终止原因 | 说明 |
 |---|---|---|---|---|---|---|
 | `06b29dbcb8` | `compound_double` | **剪枝** | installment_fee, order_void | order_void | `conclusion/concluded` | 期望原因被误剪枝：['installment_fee'] |
-| `070cc53897` | `compound_double` | **剪枝** | combo_payment, refund_not_posted | (无) | `abstain/all_refuted` | 期望原因被误剪枝：['combo_payment', 'refund_not_posted'] |
-| `094067c0f5` | `compound_double` | **剪枝** | cross_day, installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['cross_day', 'installment_fee'] |
-| `094df781dd` | `compound_double` | **剪枝** | cross_day, refund_not_posted | refund_not_posted | `conclusion/concluded` | 期望原因被误剪枝：['cross_day'] |
-| `0df3ae9792` | `compound_double` | **剪枝** | combo_payment, refund_not_posted | (无) | `abstain/all_refuted` | 期望原因被误剪枝：['combo_payment', 'refund_not_posted'] |
+| `070cc53897` | `compound_double` | **剪枝** | combo_payment, refund_not_posted | combo_payment | `conclusion/concluded` | 期望原因被误剪枝：['refund_not_posted'] |
+| `094067c0f5` | `compound_double` | **剪枝** | cross_day, installment_fee | cross_day | `conclusion/concluded` | 期望原因被误剪枝：['installment_fee'] |
+| `0df3ae9792` | `compound_double` | **剪枝** | combo_payment, refund_not_posted | combo_payment | `conclusion/concluded` | 期望原因被误剪枝：['refund_not_posted'] |
 | `120142f868` | `compound_double` | **剪枝** | installment_fee, order_void | order_void | `conclusion/concluded` | 期望原因被误剪枝：['installment_fee'] |
 | `12aa4d1dee` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
-| `146bde81f9` | `single` | **剪枝** | installment_fee | combo_payment | `conclusion/concluded` | 期望原因被误剪枝：['installment_fee'] |
+| `146bde81f9` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
 | `180c04aeeb` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
 | `18917193c2` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
 | `189ae4e1cd` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
 | `1a17122534` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
 | `1b34f3de23` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
-| `1c7c80b830` | `compound_double` | **剪枝** | combo_payment, refund_not_posted | (无) | `abstain/all_refuted` | 期望原因被误剪枝：['combo_payment', 'refund_not_posted'] |
-| `1d39bdda52` | `compound_double` | **剪枝** | cross_day, refund_not_posted | refund_not_posted | `conclusion/concluded` | 期望原因被误剪枝：['cross_day'] |
+| `1c7c80b830` | `compound_double` | **剪枝** | combo_payment, refund_not_posted | combo_payment | `conclusion/concluded` | 期望原因被误剪枝：['refund_not_posted'] |
 | `1d7f3280ef` | `holdout` | **判定** | (期望弃权) | installment_fee | `conclusion/concluded` | holdout 开放世界误下结论：('installment_fee',) |
 | `1daadb218e` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
 | `20b7f7b396` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
 | `231c5fbb9d` | `compound_triple` | **剪枝** | combo_payment, duplicate_charge, order_void | duplicate_charge, order_void | `conclusion/concluded` | 期望原因被误剪枝：['combo_payment'] |
 | `29eb6d873f` | `compound_triple` | **剪枝** | combo_payment, duplicate_charge, refund_not_posted | (无) | `abstain/all_refuted` | 期望原因被误剪枝：['combo_payment', 'duplicate_charge', 'refund_not_posted'] |
-| `2a5fb538dd` | `compound_triple` | **剪枝** | cross_day, duplicate_charge, refund_not_posted | (无) | `abstain/all_refuted` | 期望原因被误剪枝：['cross_day', 'duplicate_charge', 'refund_not_posted'] |
+| `2a5fb538dd` | `compound_triple` | **剪枝** | cross_day, duplicate_charge, refund_not_posted | cross_day | `conclusion/concluded` | 期望原因被误剪枝：['duplicate_charge', 'refund_not_posted'] |
 | `2beef95c5b` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
-| `2cc92a4a1c` | `compound_double` | **剪枝** | cross_day, installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['cross_day', 'installment_fee'] |
+| `2cc92a4a1c` | `compound_double` | **剪枝** | cross_day, installment_fee | cross_day | `conclusion/concluded` | 期望原因被误剪枝：['installment_fee'] |
 | `35319046b2` | `compound_double` | **剪枝** | duplicate_charge, installment_fee | duplicate_charge | `conclusion/concluded` | 期望原因被误剪枝：['installment_fee'] |
 | `35d0b7a558` | `single` | **剪枝** | duplicate_charge | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['duplicate_charge'] |
 | `3947f8b579` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
-| `39862f3bc7` | `compound_double` | **剪枝** | cross_day, duplicate_charge | duplicate_charge | `conclusion/concluded` | 期望原因被误剪枝：['cross_day'] |
 | `3d3bf2f641` | `holdout` | **判定** | (期望弃权) | installment_fee | `conclusion/concluded` | holdout 开放世界误下结论：('installment_fee',) |
 | `3fb8682db3` | `single` | **剪枝** | installment_fee | (无) | `abstain/sources_exhausted` | 期望原因被误剪枝：['installment_fee'] |
-| `40abd692ba` | `compound_triple` | **剪枝** | cross_day, duplicate_charge, installment_fee | duplicate_charge | `conclusion/concluded` | 期望原因被误剪枝：['cross_day', 'installment_fee'] |
+| `40abd692ba` | `compound_triple` | **剪枝** | cross_day, duplicate_charge, installment_fee | cross_day, duplicate_charge | `conclusion/concluded` | 期望原因被误剪枝：['installment_fee'] |
+| `42d8e64b2e` | `compound_triple` | **剪枝** | combo_payment, cross_day, duplicate_charge | cross_day, duplicate_charge | `conclusion/concluded` | 期望原因被误剪枝：['combo_payment'] |
+| `432b94fc93` | `compound_triple` | **剪枝** | combo_payment, installment_fee, order_void | order_void | `conclusion/concluded` | 期望原因被误剪枝：['combo_payment', 'installment_fee'] |
+| `43bffe4081` | `compound_triple` | **剪枝** | combo_payment, cross_day, refund_not_posted | cross_day | `conclusion/concluded` | 期望原因被误剪枝：['combo_payment', 'refund_not_posted'] |
 
-> 仅展示前 30 条，完整 141 条失败用例见 JSON 产物。
+> 仅展示前 30 条，完整 118 条失败用例见 JSON 产物。
 
 ## 附：§7.8 常见作弊口径自查表（8/8 PASS）
 
@@ -139,7 +139,7 @@
 |---|---|---|---|
 | 加报全局误报/漏报（不只报残差 precision） | **PASS** | 已核 | 已包含 global_metrics 节点 |
 | 超时计为弃权，不算成功 | **PASS** | 已核 | 超时样本 0 条，全部计为弃权 |
-| 弃权率与 recall 一起报 | **PASS** | 已核 | abstain_rate=0.3933, recall=0.8928 |
+| 弃权率与 recall 一起报 | **PASS** | 已核 | abstain_rate=0.3949, recall=0.9043 |
 | 按真实基底率评测（非 50/50 平衡） | **PASS** | 已核 | L1 消除率 96.90%（真实长尾残差分布） |
 | 每个分层显式标注样本数 n | **PASS** | 已核 | 共 5 个分层均已标注 n |
 | 复合故障（双因/三因）单独成行 | **PASS** | 已核 | 已单列 compound_double 与 compound_triple |
