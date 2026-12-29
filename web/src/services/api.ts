@@ -200,6 +200,7 @@ export async function startBatchJob(payload: {
   dataset: DatasetMode;
   count: number;
   stratum?: string;
+  order_ids?: string[];
   interrupt_after?: number;
 }) {
   const { data } = await http.post('/api/batch/start', payload);

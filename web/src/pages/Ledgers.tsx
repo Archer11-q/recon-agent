@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   Col,
+  DatePicker,
   Descriptions,
   Divider,
   Drawer,
@@ -41,6 +42,7 @@ export const LedgersPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('');
   const [minCents, setMinCents] = useState<number | null>(null);
   const [maxCents, setMaxCents] = useState<number | null>(null);
+  const [dateRange, setDateRange] = useState<[string, string] | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<any[]>([]);
@@ -59,6 +61,8 @@ export const LedgersPage: React.FC = () => {
         page_size: pageSize,
         order_id: orderIdQuery || undefined,
         status: statusFilter || undefined,
+        date_from: dateRange?.[0],
+        date_to: dateRange?.[1],
         min_cents: minCents ?? undefined,
         max_cents: maxCents ?? undefined,
       });
@@ -69,7 +73,7 @@ export const LedgersPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, dataset, page, pageSize, orderIdQuery, statusFilter, minCents, maxCents]);
+  }, [activeTab, dataset, page, pageSize, orderIdQuery, statusFilter, dateRange, minCents, maxCents]);
 
   useEffect(() => {
     loadData();
@@ -221,6 +225,17 @@ export const LedgersPage: React.FC = () => {
               }}
             />
           )}
+          <DatePicker.RangePicker
+            placeholder={['开始日期', '结束日期']}
+            onChange={(_dates, dateStrings) => {
+              if (dateStrings[0] && dateStrings[1]) {
+                setDateRange([dateStrings[0], dateStrings[1]]);
+              } else {
+                setDateRange(null);
+              }
+              setPage(1);
+            }}
+          />
           <InputNumber
             placeholder="最小金额(分)"
             value={minCents}

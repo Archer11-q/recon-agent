@@ -190,32 +190,32 @@ export const EvaluationPage: React.FC = () => {
               label: '1. L1/L2/L3 终版总览',
               children: (
                 <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Row gutter={16}>
-                    <Col span={6}>
+                  <Row gutter={[12, 12]}>
+                    <Col xs={24} sm={12} lg={6}>
                       <Card size="small">
-                        <Statistic title="L2 Precision" value={pct(l2.precision)} valueStyle={{ color: '#16a34a' }} />
+                        <Statistic title="L2 Precision" value={pct(l2.precision)} valueStyle={{ color: '#059669' }} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={24} sm={12} lg={6}>
                       <Card size="small">
                         <Statistic title="L2 Recall" value={pct(l2.recall)} valueStyle={{ color: '#c26d1f' }} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={24} sm={12} lg={6}>
                       <Card size="small">
                         <Statistic
                           title="全局误报率 (每万笔)"
-                          value={gm.fp_per_10k ?? '-'}
+                          value={gm.false_positive_per_10k ?? '-'}
                           suffix="/ 万"
                         />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={24} sm={12} lg={6}>
                       <Card size="small">
                         <Statistic
                           title="分箱单调性校验"
                           value={rc.monotonic ? 'PASS' : 'DEGRADED'}
-                          valueStyle={{ color: rc.monotonic ? '#16a34a' : '#ea580c' }}
+                          valueStyle={{ color: rc.monotonic ? '#059669' : '#d97706' }}
                         />
                       </Card>
                     </Col>
@@ -310,7 +310,7 @@ export const EvaluationPage: React.FC = () => {
               label: '3. v1 → v2 数据驱动优化对比',
               children: (
                 <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Descriptions bordered size="small" column={3}>
+                  <Descriptions bordered size="small" column={{ xs: 1, sm: 2, lg: 3 }}>
                     <Descriptions.Item label="同 Seed 校验">
                       <Tag color={v1v2.same_seed ? 'green' : 'red'}>
                         seed={v1v2.seed_v1} / {v1v2.seed_v2}
@@ -350,23 +350,23 @@ export const EvaluationPage: React.FC = () => {
               label: '4. 规则判定器 vs 真实 LLM 对照',
               children: (
                 <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Descriptions bordered size="small" column={4}>
+                  <Descriptions bordered size="small" column={{ xs: 1, sm: 2, lg: 4 }}>
                     <Descriptions.Item label="对照样本量">
                       <span className="mono">{llmBench.sample_n} 笔 (seed={llmBench.seed})</span>
                     </Descriptions.Item>
                     <Descriptions.Item label="对比模型">
-                      <Tag color="geekblue">{llmBench.llm_model}</Tag>
+                      <Tag color="gold">{llmBench.llm_model}</Tag>
                     </Descriptions.Item>
                     <Descriptions.Item label="LLM 总成本 / 单笔成本">
                       <span className="mono">
-                        ¥{Number(llmB.cost?.total_cny || 0).toFixed(4)} / ¥
-                        {Number(llmB.cost?.avg_cny_per_case || 0).toFixed(5)}
+                        ¥{Number(llmBench.llm_cost?.total_cost_cny || 0).toFixed(4)} / ¥
+                        {Number(llmBench.llm_cost?.cost_per_residual_cny || 0).toFixed(5)}
                       </span>
                     </Descriptions.Item>
                     <Descriptions.Item label="P95 延迟 (Rule vs LLM)">
                       <span className="mono">
-                        {Number(ruleB.latency_ms?.p95 || 0).toFixed(1)} ms vs{' '}
-                        {Number(llmB.latency_ms?.p95 || 0).toFixed(1)} ms
+                        {(Number(ruleB.cost_latency?.p95_elapsed_s || 0) * 1000).toFixed(1)} ms vs{' '}
+                        {(Number(llmB.cost_latency?.p95_elapsed_s || 0) * 1000).toFixed(1)} ms
                       </span>
                     </Descriptions.Item>
                   </Descriptions>

@@ -170,6 +170,7 @@ export const DashboardPage: React.FC = () => {
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f0eee9" />
                   <XAxis
                     dataKey="label"
+                    interval={0}
                     tick={{ fill: '#57534e', fontSize: 12 }}
                     axisLine={{ stroke: '#e7e5e0' }}
                     tickLine={false}

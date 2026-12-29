@@ -171,7 +171,7 @@ const ShellLayout: React.FC = () => {
 
       <Layout style={{ background: 'var(--rp-canvas)' }}>
         <Header className="rp-top-header">
-          <Space size={8}>
+          <Space size={8} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
             <Typography.Text style={{ fontSize: 13, color: '#a8a29e' }}>{crumbGroup}</Typography.Text>
             <Typography.Text style={{ fontSize: 13, color: '#d6d3d1' }}>/</Typography.Text>
             <Typography.Text style={{ fontSize: 13.5, color: 'var(--rp-ink)', fontWeight: 600 }}>
@@ -179,7 +179,7 @@ const ShellLayout: React.FC = () => {
             </Typography.Text>
           </Space>
 
-          <Space size={16}>
+          <Space size={14} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
             <Segmented
               className="rp-dataset-switch"
               size="small"
