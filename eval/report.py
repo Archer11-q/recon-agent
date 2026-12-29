@@ -41,11 +41,12 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
     by_long_tail = summary.get("by_long_tail") or {}
     rc_data = stats.get("risk_coverage") or {}
     global_m = stats.get("global_metrics") or {}
+    action_assertions = stats.get("action_assertions") or []
     cost = summary["cost_latency"]
     stages = summary["failure_by_stage"]
 
     lines: list[str] = [
-        "# 支付对账差异诊断 Agent · 评测报告（骨架）",
+        "# 支付对账差异诊断 Agent · 评测报告",
         "",
         "## 0. 本次运行的配置",
         "",
@@ -202,7 +203,20 @@ def render_report(stats: dict, failures: list[dict], *, max_failure_rows: int = 
         "",
         "## 6. L3 动作断言结果",
         "",
-        "- 4/4 PASS（幂等 / 方向 / Decimal 精度 / 后置校验回滚），详见 `data/d41_action_assertions.json`（W9 全量汇总时自动嵌入表格）。",
+    ])
+    if action_assertions:
+        passed_n = sum(1 for a in action_assertions if a.get("passed"))
+        lines.append(f"- **断言汇总**：`{passed_n}/{len(action_assertions)} PASS`（设计文档 §7.5 四条硬断言）")
+        lines.append("")
+        lines.append("| 断言 | 通过标准 | 状态 | 实测详情 |")
+        lines.append("|---|---|---|---|")
+        for a in action_assertions:
+            flag = "**PASS**" if a.get("passed") else "**FAIL**"
+            lines.append(f"| {a['name']} | {a['criterion']} | {flag} | `{a['detail']}` |")
+    else:
+        lines.append("- 未传入动作断言结果（运行 `python -m actions.assertions` 生成）。")
+
+    lines.extend([
         "",
         "## 7. 成本与延迟",
         "",

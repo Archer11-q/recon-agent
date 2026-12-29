@@ -21,7 +21,7 @@ from eval.judge import (
 )
 from eval.report import render_report
 from eval.audit import audit_eval_stats, wilson_ci
-from eval.run import evaluate_dataset, main as eval_main
+from eval.run import compare_stability, evaluate_dataset, main as eval_main
 from tests.test_loop import CLEAN_ROW, CROSS_DAY_ROW, GAP, make_call, order, payments, refunds
 
 CFG = load_config()
@@ -402,3 +402,41 @@ def test_evaluate_dataset_records_crashes_and_passes_audit(tmp_path: Path) -> No
     )
     assert stats["summary"]["crashes"] == 0
     assert stats["audit"]["all_passed"] is True
+
+
+def test_report_section_6_embeds_action_assertions_and_audit_signoff(tmp_path: Path) -> None:
+    """D52：报告第 6 节嵌入 4 条 L3 动作断言表格，且自查表逐条标注「已核」。"""
+    oid = CROSS_DAY_ROW["order_id"]
+    residual = pd.DataFrame([CROSS_DAY_ROW])
+    manifest_by_id = {
+        oid: {"order_id": oid, "expected_reason": "cross_day", "is_holdout": False, "is_compound": False}
+    }
+    stats, failures = evaluate_dataset(
+        residual,
+        manifest_by_id,
+        data_dir=tmp_path,
+        cfg=CFG,
+        params=PARAMS,
+        sample=0,
+        seed=42,
+        prematch_stats={"total": 99441, "matched": 96357, "residual": 3084, "elimination_rate": 0.969},
+    )
+    md = render_report(stats, failures)
+    assert "4/4 PASS" in md
+    assert "| 幂等 |" in md and "| 后置校验 |" in md
+    assert "| 复核状态 |" in md and "| 已核 |" in md
+
+
+def test_compare_stability_zero_drift_on_same_seed(tmp_path: Path) -> None:
+    """D52：同一 seed 连续跑两次 evaluate_dataset，关键指标波动严格为 0。"""
+    oid = CROSS_DAY_ROW["order_id"]
+    residual = pd.DataFrame([CROSS_DAY_ROW])
+    manifest_by_id = {
+        oid: {"order_id": oid, "expected_reason": "cross_day", "is_holdout": False, "is_compound": False}
+    }
+    pm = {"total": 99441, "matched": 96357, "residual": 3084, "elimination_rate": 0.969}
+    s1, _ = evaluate_dataset(residual, manifest_by_id, data_dir=tmp_path, cfg=CFG, params=PARAMS, sample=0, seed=42, prematch_stats=pm)
+    s2, _ = evaluate_dataset(residual, manifest_by_id, data_dir=tmp_path, cfg=CFG, params=PARAMS, sample=0, seed=42, prematch_stats=pm)
+    stab = compare_stability(s1, s2)
+    assert stab["stable"] is True
+    assert stab["deltas"]["failures_count_diff"] == 0

@@ -141,11 +141,12 @@ def render_audit_section(audit: dict) -> list[str]:
     lines = [
         "",
         f"## 附：§7.8 常见作弊口径自查表（{status_label}）",
-        "",
-        "| 检查项 | 结果 | 核验说明 |",
-        "|---|---|---|",
+                "",
+        "| 检查项 | 结果 | 复核状态 | 核验说明 |",
+        "|---|---|---|---|",
     ]
     for item in audit.get("checks") or []:
         badge = "PASS" if item["passed"] else "FAIL"
-        lines.append(f"| {item['rule']} | **{badge}** | {item['detail']} |")
+        sign = "已核" if item["passed"] else "待修"
+        lines.append(f"| {item['rule']} | **{badge}** | {sign} | {item['detail']} |")
     return lines
