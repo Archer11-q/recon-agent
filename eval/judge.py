@@ -138,6 +138,17 @@ def compute_confidence_score(
             else:
                 completeness = 0.0
 
+            # 若已取证据显示存在真实退款记录，但结论未包含 refund_not_posted，说明存在未解释异常信号，完整度降档
+            refund_env = ep.evidence.get("get_refunds")
+            if (
+                    completeness == 1.0
+                    and "refund_not_posted" not in ep.reasons
+                    and isinstance(refund_env, dict)
+                    and refund_env.get("status") == "ok"
+                    and int((refund_env.get("data") or {}).get("total_refund_cents") or 0) > 0
+            ):
+                completeness = 0.5
+
         # 剩余假设数：结论数 + 未决数，越少越确定
         remaining_n = max(1, len(ep.reasons) + len(ep.unknown))
 

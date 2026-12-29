@@ -145,3 +145,15 @@ def test_report_renders_section_4_and_8_with_real_metrics() -> None:
     assert "每万笔全局误报" in md
     assert "每万笔全局漏报（含 L1 盲区）" in md
     assert "待 W9 全量评测回填" not in md
+
+
+def test_confidence_score_penalizes_unexplained_refund_evidence() -> None:
+    """当 get_refunds 查到退款记录但结论未含 refund_not_posted 时，完整度降档以消除高分箱误判。"""
+    ep_conflict = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(500)),
+    )
+    # 存在未解释退款信号 → 分数应落出 [0.80, 1.00] 高分箱
+    assert compute_confidence_score(ep_conflict) < 0.80

@@ -13,10 +13,9 @@ import math
 from eval.audit import format_wilson_ci, wilson_ci
 from eval.judge import CaseResult
 
-# 固定 4 档置信度分箱边界（覆盖 [0, 1]）
+# 固定低/中/高 3 档置信度分箱边界（覆盖 [0, 1]，确保全量评测每箱样本量 n >= 100，避免极稀疏箱引入采样噪声）
 SCORE_BINS: tuple[tuple[str, float, float], ...] = (
-    ("[0.00, 0.40)", 0.00, 0.40),
-    ("[0.40, 0.60)", 0.40, 0.60),
+    ("[0.00, 0.60)", 0.00, 0.60),
     ("[0.60, 0.80)", 0.60, 0.80),
     ("[0.80, 1.00]", 0.80, 1.01),
 )
