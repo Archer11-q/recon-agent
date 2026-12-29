@@ -236,21 +236,28 @@ export const EvaluationPage: React.FC = () => {
                   </Card>
 
                   <Card size="small" title="L3 动作层四条硬断言看板 (d41_action_assertions.json)">
-                    <Row gutter={12}>
+                    <Row gutter={[12, 12]} align="stretch">
                       {assertions.map((a: any) => (
-                        <Col xs={24} md={12} key={a.name} style={{ marginBottom: 12 }}>
-                          <Card size="small" style={{ background: a.passed ? '#f0fdf4' : '#fef2f2' }}>
+                        <Col xs={24} md={12} key={a.name} style={{ display: 'flex' }}>
+                          <Card
+                            size="small"
+                            style={{
+                              width: '100%',
+                              height: '100%',
+                              background: a.passed ? '#f0fdf4' : '#fef2f2',
+                            }}
+                          >
                             <Space>
                               {a.passed ? (
-                                <CheckCircleFilled style={{ color: '#16a34a', fontSize: 18 }} />
+                                <CheckCircleFilled style={{ color: '#059669', fontSize: 18 }} />
                               ) : (
-                                <CloseCircleFilled style={{ color: '#dc2626', fontSize: 18 }} />
+                                <CloseCircleFilled style={{ color: '#b91c1c', fontSize: 18 }} />
                               )}
                               <Typography.Text strong>{a.name}</Typography.Text>
                               <Tag color={a.passed ? 'success' : 'error'}>{a.passed ? 'PASS' : 'FAIL'}</Tag>
                             </Space>
                             <div style={{ marginTop: 6, fontSize: 12, color: '#334155' }}>{a.criterion}</div>
-                            <div className="mono" style={{ marginTop: 4, fontSize: 11, color: '#64748b' }}>
+                            <div className="mono" style={{ marginTop: 4, fontSize: 11, color: '#64748b', wordBreak: 'break-word' }}>
                               {a.detail}
                             </div>
                           </Card>

@@ -73,9 +73,11 @@ def _summarize_envelope(source: str, env: dict[str, Any]) -> str:
     data = env.get("data") or {}
     if source == "get_payments":
         lines = data.get("lines") or []
-        return f"查回支付汇总实收 {format_cents(safe_int(data.get('received_cents')))}，支付明细 {len(lines)} 行"
+        pay_date = data.get("pay_date") or "-"
+        return f"支付日={pay_date}，实收={format_cents(safe_int(data.get('received_cents')))}，明细={len(lines)} 行"
     if source == "get_order":
-        return f"订单状态={data.get('order_status')}，应收={format_cents(safe_int(data.get('receivable_cents')))}，明细数={data.get('n_items')}"
+        order_date = data.get("order_date") or "-"
+        return f"下单日={order_date}，状态={data.get('order_status')}，应收={format_cents(safe_int(data.get('receivable_cents')))}，明细数={data.get('n_items')}"
     if source == "get_refunds":
         refs = data.get("refunds") or []
         return f"查回退款记录 {len(refs)} 笔，退款合计={format_cents(safe_int(data.get('total_refund_cents')))}"
@@ -84,6 +86,37 @@ def _summarize_envelope(source: str, env: dict[str, Any]) -> str:
     if source == "get_batch_meta":
         return f"批次 {data.get('batch_id')}，笔数={data.get('n_entries')}，总额={format_cents(safe_int(data.get('total_amount_cents')))}"
     return "已取证"
+
+
+def _row_snapshot(row: dict[str, Any]) -> dict[str, Any]:
+    """提取三账核心日期与金额快照，便于抽屉一眼判别跨日切单 vs 付款延迟 vs 金额差。"""
+    import pandas as pd
+
+    ser = serialize_row(row)
+    pay_delay_days: int | None = None
+    ledger_offset_days: int | None = None
+    try:
+        od = pd.Timestamp(row.get("order_date")) if not pd.isna(row.get("order_date")) else None
+        pd_ts = pd.Timestamp(row.get("pay_date")) if not pd.isna(row.get("pay_date")) else None
+        ed = pd.Timestamp(row.get("entry_date")) if not pd.isna(row.get("entry_date")) else None
+        if od is not None and pd_ts is not None:
+            pay_delay_days = int((pd_ts.normalize() - od.normalize()).days)
+        if pd_ts is not None and ed is not None:
+            ledger_offset_days = int((ed.normalize() - pd_ts.normalize()).days)
+    except Exception:
+        pass
+
+    return {
+        "order_date": ser.get("order_date"),
+        "pay_date": ser.get("pay_date"),
+        "entry_date": ser.get("entry_date"),
+        "pay_delay_days": pay_delay_days,
+        "ledger_offset_days": ledger_offset_days,
+        "receivable_str": ser.get("receivable_str"),
+        "received_str": ser.get("received_str"),
+        "amount_str": ser.get("amount_str"),
+        "prematch_reason": ser.get("reason"),
+    }
 
 
 def _map_outcome(verdict: str) -> str:
@@ -290,6 +323,7 @@ def diagnose_stream(
             "issues": issues,
             "judge_mode": mode,
             "disabled_sources": disabled,
+            "snapshot": _row_snapshot(row),
         })
 
         sources = loader.build_evidence_sources(ds, disabled_sources=disabled)
@@ -339,6 +373,18 @@ def diagnose_stream(
                 })
             if ep.trace and isinstance(ep.trace[0], dict):
                 rationale = str(ep.trace[0].get("rationale") or "")
+            yield _sse_event("step", {
+                "step": len(ep.evidence) + 1,
+                "source_tool": f"llm_judge ({llm_cfg.model})",
+                "tool_status": "ok" if not (ep.trace and ep.trace[0].get("error")) else "error",
+                "evidence_summary": rationale or "已完成三账与证据综合研判",
+                "hypotheses": [],
+                "remaining": [],
+                "conclusions": list(ep.reasons),
+                "excluded": list(ep.excluded),
+                "tokens_used": ep.tokens_used,
+                "elapsed_s": ep.elapsed_s,
+            })
 
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         confidence = round(float(compute_confidence_score(ep)), 4)

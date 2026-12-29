@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   CheckCircleOutlined,
@@ -107,6 +107,7 @@ export const WorkbenchPage: React.FC = () => {
   const [actionPlan, setActionPlan] = useState<any>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const streamSeqRef = useRef(0);
 
   const loadResiduals = useCallback(async () => {
     setLoading(true);
@@ -133,6 +134,7 @@ export const WorkbenchPage: React.FC = () => {
   }, [loadResiduals]);
 
   const startDiagnose = async (row: any) => {
+    const seq = ++streamSeqRef.current;
     setActiveRow(row);
     setDrawerOpen(true);
     setStreaming(true);
@@ -150,18 +152,30 @@ export const WorkbenchPage: React.FC = () => {
         disabled_sources: user?.can_fault_drill ? disabledSources : [],
       },
       {
-        onValidate: (d) => setValidateInfo(d),
-        onStep: (d) => setSteps((prev) => [...prev, d]),
-        onVerdict: (d) => setVerdict(d),
-        onActionPlan: (d) => setActionPlan(d),
-        onError: (msg) => setStreamError(msg),
+        onValidate: (d) => {
+          if (streamSeqRef.current === seq) setValidateInfo(d);
+        },
+        onStep: (d) => {
+          if (streamSeqRef.current === seq) setSteps((prev) => [...prev, d]);
+        },
+        onVerdict: (d) => {
+          if (streamSeqRef.current === seq) setVerdict(d);
+        },
+        onActionPlan: (d) => {
+          if (streamSeqRef.current === seq) setActionPlan(d);
+        },
+        onError: (msg) => {
+          if (streamSeqRef.current === seq) setStreamError(msg);
+        },
         onDone: () => {
-          setStreaming(false);
-          loadResiduals();
+          if (streamSeqRef.current === seq) {
+            setStreaming(false);
+            loadResiduals();
+          }
         },
       },
     );
-    setStreaming(false);
+    if (streamSeqRef.current === seq) setStreaming(false);
   };
 
   const handleSubmitApproval = async () => {
@@ -443,6 +457,53 @@ export const WorkbenchPage: React.FC = () => {
               }
               description={validateInfo.issues?.length ? validateInfo.issues.join('；') : undefined}
             />
+          )}
+
+          {validateInfo?.snapshot && (
+            <Card size="small" title="三账时间与金额快照（一眼对照账期与差额）">
+              <Descriptions bordered size="small" column={2}>
+                <Descriptions.Item label="下单日 (order_date)">
+                  <span className="mono">{validateInfo.snapshot.order_date || '-'}</span>
+                </Descriptions.Item>
+                <Descriptions.Item label="支付日 (pay_date)">
+                  <span className="mono">
+                    {validateInfo.snapshot.pay_date || '-'}
+                    {validateInfo.snapshot.pay_delay_days !== null &&
+                      validateInfo.snapshot.pay_delay_days !== undefined && (
+                        <Tag
+                          style={{ marginLeft: 6 }}
+                          color={Math.abs(validateInfo.snapshot.pay_delay_days) > 3 ? 'orange' : 'default'}
+                        >
+                          下单+{validateInfo.snapshot.pay_delay_days}天
+                        </Tag>
+                      )}
+                  </span>
+                </Descriptions.Item>
+                <Descriptions.Item label="入账日 (entry_date)">
+                  <span className="mono">
+                    {validateInfo.snapshot.entry_date || '-'}
+                    {validateInfo.snapshot.ledger_offset_days !== null &&
+                      validateInfo.snapshot.ledger_offset_days !== undefined && (
+                        <Tag
+                          style={{ marginLeft: 6 }}
+                          color={validateInfo.snapshot.ledger_offset_days !== 1 ? 'red' : 'green'}
+                        >
+                          账期 T+{validateInfo.snapshot.ledger_offset_days}
+                        </Tag>
+                      )}
+                  </span>
+                </Descriptions.Item>
+                <Descriptions.Item label="预匹配拦截桶">
+                  <Tag>{validateInfo.snapshot.prematch_reason || '-'}</Tag>
+                </Descriptions.Item>
+                <Descriptions.Item label="应收 / 实收 / 凭证" span={2}>
+                  <span className="mono">
+                    {validateInfo.snapshot.receivable_str ?? '-'} / {validateInfo.snapshot.received_str ?? '-'} /{' '}
+                    {validateInfo.snapshot.amount_str ?? '-'} BRL
+                  </span>
+                </Descriptions.Item>
+              </Descriptions>
+            </Card>
           )}
 
           <Card size="small" title="1. 假设—取证—证伪推理步骤">

@@ -73,8 +73,11 @@ export const ApprovalsPage: React.FC = () => {
         message.success(res.report);
         setLastAlert({ type: 'success', msg: res.report });
       } else if (res.status === 'rolled_back') {
-        message.warning(res.report);
-        setLastAlert({ type: 'error', msg: res.report });
+        const msgText = simulateMismatch
+          ? `回滚演练通过：模拟后置账平校验偏差（+1 分）已被成功拦截，事务已原子回滚，余额安全维持 ${res.balance_str} BRL（${res.balance_cents} 分）未变动，调账单保留在待审队列。`
+          : res.report;
+        message.success(simulateMismatch ? '回滚演练通过：事务已安全回滚，余额未变动' : res.report);
+        setLastAlert({ type: simulateMismatch ? 'success' : 'error', msg: msgText });
       } else {
         message.info(res.report);
         setLastAlert({ type: 'warning', msg: res.report });
@@ -200,8 +203,17 @@ export const ApprovalsPage: React.FC = () => {
               ),
             },
             {
-              title: '提交人',
-              render: (_: any, r: any) => r.audit?.submitted_by || '-',
+              title: '提交人 / 演练留痕',
+              render: (_: any, r: any) => (
+                <div>
+                  <div>{r.audit?.submitted_by || '-'}</div>
+                  {r.audit?.decision === 'rolled_back' && (
+                    <Tag color="gold" style={{ marginTop: 2 }}>
+                      已验证事务回滚
+                    </Tag>
+                  )}
+                </div>
+              ),
             },
             {
               title: '审批操作',
