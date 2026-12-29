@@ -1,0 +1,21 @@
+# 严禁将密钥、本地虚拟环境与大体积数据产物打进镜像
+.env
+.git/
+.github/
+.idea/
+.venv/
+.pytest_cache/
+**/__pycache__/
+*.pyc
+*.pyo
+*.db
+*.sqlite3
+
+# 数据产物通过 docker-compose volume 挂载，不打进镜像层
+data/raw/
+data/injected/
+data/*.parquet
+data/*.json
+data/*.jsonl
+data/*.md
+!data/PROVENANCE.md
