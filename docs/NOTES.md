@@ -373,3 +373,15 @@
   - **每万笔全局漏报（含 L1 盲区）**：**7.44 / 万笔**（总计 `74` = L2 可见漏报 `74` + L1 盲区假对平 `0`，95% Wilson `[6.0, 9.0]`）
 - **成本与延迟三指标**：`tokens per residual = 156.62`、`tokens per resolved = 258.16`、`P95 = 0.0058s`
 - 判据对照：分箱单调性验证记录在案且按 R6 如实降级、三成本延迟数字齐全、全局每万笔误报/漏报（含 L1 盲区）回填完毕，§7.8 自查 8/8 PASS。
+
+## D52 · `docs/eval_report.md` 全九节正式成稿 + 同 seed 稳定性复核
+
+- 命令：`pytest -q`（**187 passed**，+2 `test_eval.py`）；
+  `python -m eval.run --sample 0 --verify-stability --out-report docs/eval_report.md --out-json data/eval_stats_full.json`
+- 新增与改动：
+  - `eval/audit.py`：§7.8 自查表新增「复核状态」列，8/8 PASS 逐条标注「已核」
+  - `eval/report.py`：报告标题去掉「（骨架）」成为正式成稿，第 6 节动态嵌入 §7.5 四条 L3 动作断言实测表格（幂等 / 方向 / 金额 / 后置校验，4/4 PASS）
+  - `eval/run.py`：自动运行 `run_all_assertions()` 写入 `stats["action_assertions"]`；新增 `--verify-stability` 与 `compare_stability()`，同 seed 连续全量复跑两次验证确定性并落盘 `data/d52_stability_check.json`
+- **稳定性复核结果（seed=42，全量 `n = 3084`，来源 `data/d52_stability_check.json`）**：
+  - `stable = true`，6 项关键指标波动全部严格为 **0**（`precision_diff = 0.0`、`recall_diff = 0.0`、`abstain_rate_diff = 0.0`、`failures_count_diff = 0`、`global_fp_per_10k_diff = 0.0`、`global_fn_per_10k_diff = 0.0`）
+- 判据对照：`docs/eval_report.md` 全 0–9 节无占位成稿、每格数字可回溯到分母与 JSON 产物、§7.8 八条自查 8/8 PASS 逐条「已核」、同 seed 全量复跑零波动。

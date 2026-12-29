@@ -74,7 +74,7 @@
 |---|---|---|
 | `data/*.parquet`、`data/injected/**`、`manifest.jsonl` | build / injector | 否（`data/*` 忽略） |
 | `data/PROVENANCE.md` | 手写 | 是 |
-| `docs/data_profile.md`、`build_check.md`、`prematch_grid.md`、`false_match_audit.md` | 脚本生成 | 是 |
+| `docs/data_profile.md`、`build_check.md`、`prematch_grid.md`、`false_match_audit.md`、`eval_report.md` | 脚本生成 | 是 |
 | `docs/DESIGN.md` | 冻结基线 | 是 |
 
 ## 当前进度（截至 D38）
@@ -107,7 +107,8 @@
 - 已完成（D49）：**L1 预匹配盲区评测（§7.2）** —— 消除率 97.71%/96.90%、漏匹配率 0/200（`[0.00%, 1.88%]`）、假对平率 0/96357（809 注入全拦进残差），自动回填报告第 2 节（`177 passed`）。
 - 已完成（D50）：**L2 全量分层评测（3084 条）** —— Precision 98.25% / Recall 89.28% / 弃权率 39.33%，含/不含长尾分层与复合故障四行表（单因 exact 90.17%、双因 set F1 0.6028、三因 0.5367、拔源 0 崩溃，`180 passed`）。
 - 已完成（D51）：**置信度分箱单调性 + 全局每万笔口径** —— 分箱不单调如实触发 R6 降级（弃权率 22.50% / 误报率 1.36%），全局每万笔误报 1.11/万、漏报 7.44/万（含 L1 盲区 0，`185 passed`）。
-- 未开始：D52 九节报告成稿与稳定性复核、W9 优化轮。
+- 已完成（D52）：**九节评测报告正式成稿** —— `docs/eval_report.md` 0–9 节全满（含 L3 四条断言表 + §7.8 8/8 已核）+ 同 seed 全量复跑零波动（`187 passed`）。
+- 未开始：D53 数据驱动优化轮（v1→v2 对比与全面回归）。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 
