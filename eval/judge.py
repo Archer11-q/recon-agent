@@ -13,6 +13,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 
 from actions.planner import plan_action
+from agent.hypotheses import HYPOTHESIS_BY_KEY
 from agent.loop import (
     ABSTAIN,
     CONCLUSION,
@@ -117,23 +118,43 @@ def compute_confidence_score(
     w3: float = 0.3,
 ) -> float:
     """设计文档 §7.3 置信度分数：w1·证据完整度 + w2·(1/剩余假设数) + w3·证伪比例。"""
-    # 证据完整度（0 / 0.5 / 1.0）
-    has_ok = any(isinstance(v, dict) and v.get("status") == "ok" for v in ep.evidence.values())
-    if has_ok and not ep.missing:
-        completeness = 1.0
-    elif has_ok and ep.missing:
-        completeness = 0.5
+    if ep.status == CONCLUSION and ep.reasons:
+        # 证据完整度（0 / 0.5 / 1.0）：只看结论所依赖的那几个证据源是否齐全
+        req_sources = {
+            HYPOTHESIS_BY_KEY[r].source for r in ep.reasons if r in HYPOTHESIS_BY_KEY
+        }
+        if not req_sources:
+            completeness = 0.5
+        else:
+            ok_cnt = sum(
+                1
+                for s in req_sources
+                if isinstance(ep.evidence.get(s), dict) and ep.evidence[s].get("status") == "ok"
+            )
+            if ok_cnt == len(req_sources):
+                completeness = 1.0
+            elif ok_cnt > 0:
+                completeness = 0.5
+            else:
+                completeness = 0.0
+
+        # 剩余假设数：结论数 + 未决数，越少越确定
+        remaining_n = max(1, len(ep.reasons) + len(ep.unknown))
+
+        # 证伪比例：被排除的假设占总假设集的比例
+        refute_ratio = min(1.0, len(ep.excluded) / max(1, total_hypotheses))
     else:
+        # 弃权 / 无结论：证据完整度按 0 计
         completeness = 0.0
 
-    # 剩余假设数：结论数 + 未决数，越少越确定；弃权且无结论时至少保留未知项或总假设数
-    remaining_n = len(ep.reasons) + len(ep.unknown)
-    if remaining_n <= 0:
-        remaining_n = max(1, total_hypotheses - len(ep.excluded))
-    inv_remaining = 1.0 / max(1, remaining_n)
+        # 剩余假设数：弃权且无结论时至少保留总假设数或未知项数
+        remaining_n = max(total_hypotheses, len(ep.unknown))
 
-    # 证伪比例：被排除的假设占总假设集的比例
-    refute_ratio = min(1.0, len(ep.excluded) / max(1, total_hypotheses))
+        # 证伪比例：弃权单的排除只说明“排除得多”，不代表收口，故打五折
+        refute_ratio = 0.5 * min(1.0, len(ep.excluded) / max(1, total_hypotheses))
+
+    # 剩余假设越少越确定
+    inv_remaining = 1.0 / max(1, remaining_n)
 
     score = w1 * completeness + w2 * inv_remaining + w3 * refute_ratio
     return round(min(1.0, max(0.0, score)), 4)

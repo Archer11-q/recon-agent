@@ -74,30 +74,34 @@ def judge_cross_day(evidence: dict, ctx: dict) -> Verdict:
 
     row = ctx["row"]
     offset = _days(row.get("entry_date"), data.get("pay_date"))
-    amount = _cents(row.get("amount_cents"))
-    received = _cents(row.get("received_cents"))
-    if offset is None or amount is None or received is None:
+    if offset is None:
         return UNKNOWN
 
-    if offset != int(ctx["params"]["ledger_offset_days"]) and amount == received:
+    if offset != int(ctx["params"]["ledger_offset_days"]):
         return SUPPORT
     return REFUTE
 
 
 def judge_combo_payment(evidence: dict, ctx: dict) -> Verdict:
-    """组合支付：支付明细多行，且各行之和 = 订单应收（总额没多也没少）。"""
+    """组合支付：正向支付明细多行、正向合计 = 订单应收，且凭证漏记了部分金额（amount < pos_total）。"""
     data = _payload(evidence)
     if data is None:
         return UNKNOWN
 
     lines = data.get("lines") or []
-    total = _cents(data.get("received_cents"))
     receivable = _cents(ctx["row"].get("receivable_cents"))
-    if total is None or receivable is None:
+    amount = _cents(ctx["row"].get("amount_cents"))
+    if receivable is None or amount is None:
         return UNKNOWN
 
+    pos_lines = [line for line in lines if int(line["value_cents"]) > 0]
+    pos_values = [int(line["value_cents"]) for line in pos_lines]
+    pos_total = sum(pos_values)
     tolerance = int(ctx["params"]["combo_amount_tolerance_cents"])
-    if len(lines) > 1 and abs(total - receivable) <= tolerance:
+    # 凭证漏记了部分正向支付行：缺口或已入账额应与某笔正向支付行金额对应（排除部分退款/精度截断等非整行差额）
+    missing_ledger = pos_total - amount
+    matches_line = any(abs(v - missing_ledger) <= tolerance or abs(v - amount) <= tolerance for v in pos_values)
+    if len(pos_lines) > 1 and abs(pos_total - receivable) <= tolerance and amount < pos_total and matches_line:
         return SUPPORT
     return REFUTE
 

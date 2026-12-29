@@ -112,9 +112,9 @@ def test_cross_day_refute_on_normal_offset() -> None:
 
 
 def test_combo_payment_support() -> None:
-    """两行、和 = 订单应收 → 组合支付。"""
+    """两行、和 = 订单应收且凭证漏记了部分行（amount < pos_total）→ 组合支付。"""
     evidence = payments_evidence([line(1, 2000), line(2, 1871)])
-    assert judge("combo_payment", evidence, make_row()) == SUPPORT
+    assert judge("combo_payment", evidence, make_row(amount=2000)) == SUPPORT
 
 
 def test_combo_payment_refute_single_line() -> None:

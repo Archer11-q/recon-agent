@@ -22,6 +22,8 @@ from eval.judge import (
 from eval.report import render_report
 from eval.audit import audit_eval_stats, wilson_ci
 from eval.run import compare_stability, evaluate_dataset, main as eval_main
+from agent.hypotheses import HYPOTHESIS_BY_KEY, SUPPORT
+from eval.compare import compare_runs
 from tests.test_loop import CLEAN_ROW, CROSS_DAY_ROW, GAP, make_call, order, payments, refunds
 
 CFG = load_config()
@@ -440,3 +442,90 @@ def test_compare_stability_zero_drift_on_same_seed(tmp_path: Path) -> None:
     stab = compare_stability(s1, s2)
     assert stab["stable"] is True
     assert stab["deltas"]["failures_count_diff"] == 0
+
+
+def test_d53_compound_unmasking_cross_day_and_combo_with_refund() -> None:
+    """D53：多因叠加退款导致金额变化时，cross_day 与 combo_payment 不再被误剪枝。"""
+    # cross_day + 金额被退款/手续费改动：offset=0 != 1，仍应 SUPPORT
+    row_cd = {**CROSS_DAY_ROW, "amount_cents": 3500, "received_cents": 3871}
+    ev_cd = payments((1, 3871))
+    assert HYPOTHESIS_BY_KEY["cross_day"].judge(ev_cd, {"row": row_cd, "params": PARAMS}) == SUPPORT
+
+    # combo_payment（两笔正向共 3871）+ 退款负行（-500）：正向行和仍等于应收，仍应 SUPPORT
+    ev_combo_refund = {
+        "status": "ok",
+        "data": {
+            "order_id": CROSS_DAY_ROW["order_id"],
+            "pay_date": "2017-10-02 11:07:15",
+            "n_payments": 3,
+            "received_cents": 3371,
+            "lines": [
+                {"sequential": 1, "type": "credit_card", "installments": 1, "value_cents": 2000},
+                {"sequential": 2, "type": "voucher", "installments": 1, "value_cents": 1871},
+                {"sequential": 3, "type": "refund", "installments": 1, "value_cents": -500},
+            ],
+        },
+    }
+    row_combo_refund = {**CLEAN_ROW, "amount_cents": 2000}
+    assert HYPOTHESIS_BY_KEY["combo_payment"].judge(ev_combo_refund, {"row": row_combo_refund, "params": PARAMS}) == SUPPORT
+
+
+def test_d53_confidence_score_ranks_converged_above_abstain_even_with_unrelated_gap() -> None:
+    """D53：非退款收敛单遇到无关 get_refunds gap 时，置信度仍显著高于全剪枝弃权单。"""
+    from eval.judge import compute_confidence_score
+
+    # 非退款收敛单 + 无关退款缺口
+    ep_ok = run_episode(
+        CROSS_DAY_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=GAP),
+    )
+    # 全部假设被证伪而弃权
+    ep_abs = run_episode(
+        CLEAN_ROW,
+        cfg=CFG,
+        params=PARAMS,
+        call=make_call(get_payments=payments((1, 3871)), get_order=order(), get_refunds=refunds(0)),
+    )
+    assert compute_confidence_score(ep_ok) > 0.65
+    assert compute_confidence_score(ep_abs) < 0.40
+
+
+def test_d53_compare_runs_detects_improvement_without_regression() -> None:
+    """D53：compare_runs 正确识别可复现提升且无回归。"""
+    base = {
+        "meta": {"seed": 42},
+        "failures_count": 141,
+        "global_metrics": {"false_positive_per_10k": 1.11, "false_negative_per_10k": 7.44},
+        "risk_coverage": {"overall": {"monotonic": False}},
+        "summary": {
+            "l2": {"precision": 0.9825, "recall": 0.8928, "abstain_rate": 0.3933},
+            "by_group": {
+                "single": {"exact_rate": 0.9017},
+                "compound_double": {"avg_set_f1": 0.6028},
+                "compound_triple": {"avg_set_f1": 0.5367},
+                "holdout": {"abstain_rate": 0.9244},
+            },
+        },
+    }
+    better = {
+        "meta": {"seed": 42},
+        "failures_count": 115,
+        "global_metrics": {"false_positive_per_10k": 1.11, "false_negative_per_10k": 6.10},
+        "risk_coverage": {"overall": {"monotonic": True}},
+        "summary": {
+            "l2": {"precision": 0.9830, "recall": 0.9150, "abstain_rate": 0.3800},
+            "by_group": {
+                "single": {"exact_rate": 0.9017},
+                "compound_double": {"avg_set_f1": 0.7200},
+                "compound_triple": {"avg_set_f1": 0.6500},
+                "holdout": {"abstain_rate": 0.9244},
+            },
+        },
+    }
+    res = compare_runs(base, better)
+    assert res["same_seed"] is True
+    assert res["improved"] is True
+    assert res["no_regression"] is True
+    assert res["metrics"]["failures_count"]["delta"] == -26
