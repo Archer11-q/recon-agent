@@ -110,7 +110,8 @@
 - 已完成（D51）：**置信度分箱单调性 + 全局每万笔口径** —— 分箱不单调如实触发 R6 降级（弃权率 22.50% / 误报率 1.36%），全局每万笔误报 1.11/万、漏报 7.44/万（含 L1 盲区 0，`185 passed`）。
 - 已完成（D52）：**九节评测报告正式成稿** —— `docs/eval_report.md` 0–9 节全满（含 L3 四条断言表 + §7.8 8/8 已核）+ 同 seed 全量复跑零波动（`187 passed`）。
 - 已完成（D53）：**数据驱动优化轮（v1 → v2）** —— 解除 `cross_day`/`combo_payment` 多因互掩 + 修正 §7.3 置信度，L2 Precision 98.73% / Recall 90.43% / 双因 F1 0.7222 / 三因 F1 0.6967 / 失败数 141→118，全指标零回归（`190 passed`）。
-- 未开始：W10 收口与一键复现打包。
+- 已完成（D55）：**收口①（README 终版 + PROVENANCE 定稿 + Docker 本地化）** —— 专业版 README（Badges + Mermaid 架构图 + 文档索引）、回填 `MANIFEST.sha256`、`Dockerfile`/`docker-compose.yml` 容器内实测 `190 passed`。
+- 未开始：D56 干净 venv 陌生人验收。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 

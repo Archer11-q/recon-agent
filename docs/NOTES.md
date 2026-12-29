@@ -411,3 +411,13 @@
   | 全局漏报（/万笔） | 7.44 | **6.64** | **−0.80** |
 
 - 判据对照：多项核心指标可复现大幅提升且 `no_regression=True`，全量 `190 passed`，同 seed 稳定性复核零波动，§7.8 自查 8/8 PASS，`docs/eval_report.md` 已更新为 v2 终版。
+
+## D55 · 收口①（README 终版 + PROVENANCE 定稿 + Docker 本地化）
+
+- 改动文件：`README.md`、`data/PROVENANCE.md`、`.dockerignore`、`Dockerfile`、`docker-compose.yml`
+- 变更内容：
+  - `README.md` 升级为专业版终稿：居中门面 + 7 枚 Shields.io 徽章 + Mermaid `flowchart LR` 架构图 + 可追溯指标表 + `<details>` 折叠分步复现/Docker/PROVENANCE/目录树 + 文档索引路由；
+  - `data/PROVENANCE.md` 由初稿升级为定稿，回填真实 `MANIFEST.sha256`（`7f9cd75f2c522a6df2bc78cfb619581762c987c030aa42ccd2ae621fe34ef8fe`），清除全部“待 D25 回填”占位；
+  - **Docker 本地化**（单机边界内，无公网端口）：`.dockerignore` 屏蔽 `.env` 与大体积产物（构建上下文 `509 KB`），`Dockerfile` 基于 `python:3.14-slim`（`ENV PY=python` 兼容 `scripts/run_all.sh`），`docker-compose.yml` 挂载 `./data` 与 `./docs` 卷持久化且 `env_file` 设 `required: false`。
+- 实测验收：`docker compose build` 成功（`recon-agent:v1`）；`docker compose run --rm recon-agent pytest -q` → **190 passed in 8.20s**；容器内 `eval.run --sample 100` 卷挂载读写正常。
+- 判据对照：README 含完整 venv 复现路径、PROVENANCE 分级与 CC BY-NC-SA 4.0 声明，且 Docker 本地一条命令实测通过。
