@@ -29,7 +29,8 @@
   D52 `docs/eval_report.md` 全九节正式成稿（嵌入 L3 四条动作断言表 + §7.8 八条「已核」+ 同 seed 3084 条复跑零波动）、
   D53 数据驱动优化轮（v1→v2 全指标提升零回归：L2 Precision 98.73% / Recall 90.43% / 双因 F1 0.7222 / 三因 F1 0.6967 / Holdout 弃权 93.28% / 失败数 141→118）、
   D55 README 专业版终稿 + `data/PROVENANCE.md` 定稿 + Docker 本地化（`recon-agent:v1` 容器内 `190 passed`）、
-  **D56 干净 venv「陌生人验收」（CPython 3.12.16 按 README 五步 47s 全通、`190 passed`）已完成**。
+  D56 干净 venv「陌生人验收」（CPython 3.12.16 按 README 五步 47s 全通、`190 passed`）、
+  **收口增补（§4 置信度校准消除 R6 获 `risk@80%=8.49%` + 真实 DeepSeek vs 规则 120 条对照评测，`194 passed`）已完成**。
 - 当前状态：**v1.0 全部工程、评测与文档收口任务已完成**（数据轨 / 工具层 / 诊断循环 / 动作层 / Checkpoint / Langfuse / 三层评测 / 优化轮 / README / Docker / 陌生人验收全绿）。
 - 后续（非代码项）：录制终版项目 demo、简历终版定稿与投递跟进（D57+）。
 
@@ -54,7 +55,7 @@
   gl_ledger 99440 / batch_meta 627。
 - 支付账两张表的分工：`payment_lines.parquet` 是**唯一真源**（一行一笔支付），`payments.parquet` 是它的
   **汇总视图**（一行一单），由 `build_received()` 派生；不要再按「聚合表」理解 payments。
-- 单测：`pytest -q` → **190 passed**（D53 起；D52 是 187）。
+- 单测：`pytest -q` → **194 passed**（收口增补起；D53–D56 是 190）。
 
 ## 4. 已定死的口径（动了就前功尽弃）
 

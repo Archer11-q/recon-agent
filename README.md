@@ -5,7 +5,7 @@
 **支付对账差异诊断 Agent · 三账互对 / 假设—取证—证伪 / 幂等动作层 / 三层反作弊评测**
 
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/pytest-190%20passed-2ea44f?logo=pytest&logoColor=white)
+![Tests](https://img.shields.io/badge/pytest-194%20passed-2ea44f?logo=pytest&logoColor=white)
 ![L1 Elimination](https://img.shields.io/badge/L1%20Elimination-96.90%25-0969da)
 ![L2 Precision](https://img.shields.io/badge/L2%20Precision-98.73%25-1f883d)
 ![L3 Assertions](https://img.shields.io/badge/L3%20Actions-4%2F4%20PASS-8250df)
@@ -60,8 +60,10 @@ flowchart LR
 | **L3 动作层** | 幂等 / 方向 / Decimal / 后置回滚 | **4 / 4 PASS** | 连提 5 次入账恒为 1，金额误差严格 `0.00` |
 | **全局口径** | 每万笔误报 / 每万笔漏报（含 L1 盲区） | **0.80 / 万** / **6.64 / 万** | `8 / 99,441`、`66 / 99,441`（L1 盲区 `0`） |
 | **优化轮对比** | v1 → v2（同 `seed=42`，零回归） | 失败 **141 → 118（−23）** | 双因 F1 `+0.1194`、三因 F1 `+0.1600`、Precision `+0.48 pp` |
+| **Risk–Coverage** | 分箱单调性 / `risk@80%` / `cov@5%` | **3/3 PASS** / **8.49%** / **28.43%** | 三档分箱错误率 `37.50% → 9.33% → 0.00%`（无长尾 `cov@5% = 79.08%`） |
+| **真实 LLM 对照** | `deepseek-chat` vs `rule-judge-v1` | P `88.06%` / R `65.56%` / `¥0.0039` | `n=120` 同样本（规则 `97.59% / 90.00%`、P95 `0.0058s` vs `1.62s`） |
 
-> **R6 诚实降级说明**：置信度分箱在「不含长尾特征」分层（`n=196`）通过单调性（`risk@80% = 5.73%`、`coverage@5%risk = 79.08%`）；全体样本（`n=809`）未通过单调性，按设计基线 §10 R6 铁律不画假曲线，如实降级报「弃权率 `21.88%` / 误报率 `0.99%`」。
+> **LLM vs 规则对照结论**：在 120 条分层样本上，规则在精确日期/金额算术与 Holdout 守底线（`93.33%` vs `73.33%`）上全面领先且快 ~280 倍；DeepSeek 在 2 笔规则硬阈值漏判的边界/复合单上反超规则，印证了「确定性规则主干 + 仅对规则弃权疑难单路由 LLM」的工程选型。
 
 ---
 
@@ -75,7 +77,7 @@ uv venv .venv && source .venv/bin/activate
 uv pip install -r requirements.txt
 cp .env.example .env
 
-# 一键跑通数据底座 + 注入校验 + 190 条单测
+# 一键跑通数据底座 + 注入校验 + 194 条单测
 bash scripts/run_all.sh
 
 # 运行全量 3,084 条评测并生成报告
@@ -117,7 +119,7 @@ pytest -q
 <summary><b>展开查看：Docker 本地一条命令运行（单机卷挂载，无公网端口）</b></summary>
 
 ```bash
-# 构建镜像并跑 190 条全量单测（.env 不打进镜像，运行时按需注入）
+# 构建镜像并跑 194 条全量单测（.env 不打进镜像，运行时按需注入）
 docker compose build
 docker compose run --rm recon-agent pytest -q
 
@@ -177,7 +179,7 @@ recon-agent/
 ├── agent/          # 6 类假设判定、排序、诊断循环、SQLite checkpoint 与 Langfuse/JSONL 可观测
 ├── actions/        # SHA-256 幂等键、SQLite mock 账本、两段式确认 CLI 与 §7.5 四条断言
 ├── eval/           # 四环节归因、§7.8 自查器、L1 盲区评测、risk–coverage、v1/v2 对比与九节报告
-├── tests/          # 190 条全离线 pytest 单测与集成回归
+├── tests/          # 194 条全离线 pytest 单测与集成回归
 ├── scripts/        # run_all.sh 一键全链脚本
 └── docs/           # 设计基线、终版评测报告、规则表与工程日志
 ```

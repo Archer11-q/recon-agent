@@ -431,3 +431,18 @@
   4. `agent.run --order-id dc839b5e… --trace` + `--replay --tag gap` + `actions.assertions`：3 轮收敛 `cross_day`、轨迹重放完整、动作断言 4/4 PASS
   5. `eval.run --sample 100` + `pytest -q`：L2 Precision `100.00%`（28/28）、Recall `93.33%`（28/30）、§7.8 自查 `8/8 PASS`、全量单测 **190 passed in 5.22s**
 - 判据对照：「陌生人验收」一次性零报错通过，验证跨 Python 版本（3.12 / 3.14）与跨环境（venv / Docker）均可按 README 一键复现；项目全部工程与评测代码任务至此正式收官。
+
+## 收口增补 · §4 置信度校准（消除 R6）+ 真实 DeepSeek vs 规则对照评测
+
+- 命令：
+  - `pytest -q` → **194 passed**（+4 条：未解释退款信号降分 + DeepSeek 解析/重试/对照汇总离线单测）
+  - `python -m eval.run --sample 0 --verify-stability --out-report docs/eval_report.md --out-json data/eval_stats_full.json`
+  - `python -m eval.llm_benchmark --seed 42 --concurrency 4 --out data/llm_benchmark_stats.json --out-md data/llm_benchmark.md`
+- **§4 置信度分箱校准（从 R6 降级 → 3/3 分层单调 PASS，来源 `docs/eval_report.md`）**：
+  - 根因定位：原 `[0.80, 1.00]` 高分箱的 14 条误判全部为「`get_refunds` 已返回 `total_refund_cents > 0` 但结论未包含 `refund_not_posted`」的复合单（8 双因 + 6 三因）。
+  - 修复：`eval/judge.py` 的 `compute_confidence_score()` 增加未解释退款证据信号检查（发现冲突时完整度由 `1.0 → 0.5`），`eval/risk_coverage.py` 将分箱调整为低/中/高 3 档（消除 `n=7` 极稀疏箱采样噪声，每箱均 `n ≥ 100`）。
+  - 实测效果：三档错误率 **`37.50%` (`69/184`) → `9.33%` (`49/525`) → `0.00%` (`0/100`)**，全体/含长尾/不含长尾 **3/3 PASS**；全体 `risk@80% = 8.49%`（`55/648`，95% Wilson `[6.58%, 10.89%]`）、`coverage@5%risk = 28.43%`（不含长尾 `79.08%`）。
+- **真实 LLM（`deepseek-chat`）vs `rule-judge-v1` 同样本对照（`n=120`，`seed=42`，来源 `data/llm_benchmark_stats.json`）**：
+  - `rule-judge-v1`：Precision **97.59%** (`81/83`) / Recall **90.00%** (`81/90`) / Holdout 弃权 **93.33%** / P95 `0.0058s` / 成本 `¥0`
+  - `deepseek-chat`：Precision **88.06%** (`59/67`) / Recall **65.56%** (`59/90`) / Holdout 弃权 **73.33%** / `tokens per residual = 905.92`、`per resolved = 1622.55` / P95 `1.6189s` / 成本 `¥0.00218/residual`、`¥0.00390/resolved`（总计 `¥0.2616`）
+  - 逐笔胜负：LLM 胜规则 2 笔（含 1 笔双因 `duplicate_charge + installment_fee` 规则只中 1 因、DeepSeek 抓全 2 因）｜规则胜 LLM 32 笔（主要在 `cross_day` 精确日期差算术与 Holdout 守底线）。

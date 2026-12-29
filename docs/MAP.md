@@ -44,6 +44,7 @@
 | `agent/observability.py` | Langfuse 可观测导出层（兼容 v5/v3/v4/v2，透传标签与弃权上下文，自动降级缩进 dict `.json` 或 `.jsonl`） |
 | `agent/run.py` | 统一运行入口 CLI：单笔诊断写 trace/`--langfuse`、holdout 60 条初测、`--fault-drill` 拔源故障演练、按标签重放 |
 | `agent/eval_d38.py` | D38 初测 CLI：单因 6 类 recall/exact 与双因复合 set F1，结果落盘 `data/d38_recall_stats.json` |
+| `agent/llm_judge.py` | 真实 LLM（DeepSeek / OpenAI 兼容）诊断客户端：强制 JSON、R7 重试与真实 token/成本估算 |
 | `actions/idempotency.py` | 动作层幂等键构造（`Decimal` 定长 `:.2f`）与 `PendingAction` / `ActionResult` |
 | `actions/ledger.py` | SQLite mock 账本：唯一索引幂等执行、只读 `get_action`、两段式 pending/confirm/reject、账平重算与后置回滚 |
 | `actions/planner.py` | 诊断结论 → 补记/冲正方向与精确整数分金额映射表 |
@@ -56,9 +57,11 @@
 | `eval/report.py` | 设计文档 §7.7 九节评测报告渲染器（自动回填 L1/L2/risk-cov/复合故障/全局每万笔与 §7.8 自查表） |
 | `eval/run.py` | 评测框架统一 CLI 入口（`python -m eval.run --sample 100 / 0 --verify-stability`），输出 `eval_report.md` 与 `eval_stats.json` |
 | `eval/compare.py` | 优化轮 v1 → v2 同 seed 对比脚本，输出逐项变化并校验无回归 |
+| `eval/llm_benchmark.py` | DeepSeek vs `rule-judge-v1` 分层 120 条同样本并发对照评测与强弱分析 |
 | `tests/test_eval.py` | 评测判定器、长尾分层、四环节归因、L2 口径（含超时计弃权）、自查器、九节报告与 CLI 烟测 |
 | `tests/test_prematch_eval.py` | L1 预匹配盲区评测（0 漏匹配 / 0 假对平、违规检出、报告第 2 节回填）单测 |
-| `tests/test_risk_coverage.py` | 置信度分数、单调分箱、R6 降级、全局每万笔含 L1 盲区与报告第 4/8 节渲染单测 |
+| `tests/test_risk_coverage.py` | 置信度分数（含未解释退款信号降分）、单调分箱、R6 降级、全局每万笔含 L1 盲区与报告第 4/8 节渲染单测 |
+| `tests/test_llm_judge.py` | DeepSeek 客户端 JSON 解析、非法格式重试与对照汇总全离线单测 |
 | `tests/test_integration.py` | 6 类主线 + 双因复合 + 3 类 holdout + 循环-动作两段式端到端集成测试 + CLI 烟测 |
 | `tests/test_trace.py` | JSONL trace 读写、标签过滤、脱敏、重放与 holdout 统计单测 |
 | `tests/test_actions.py` | 动作层幂等键、连提 5 次入账恒为 1、结论映射、两段式确认/拒绝、后置回滚与 §7.5 四条断言单测 |
@@ -111,7 +114,8 @@
 - 已完成（D52）：**九节评测报告正式成稿** —— `docs/eval_report.md` 0–9 节全满（含 L3 四条断言表 + §7.8 8/8 已核）+ 同 seed 全量复跑零波动（`187 passed`）。
 - 已完成（D53）：**数据驱动优化轮（v1 → v2）** —— 解除 `cross_day`/`combo_payment` 多因互掩 + 修正 §7.3 置信度，L2 Precision 98.73% / Recall 90.43% / 双因 F1 0.7222 / 三因 F1 0.6967 / 失败数 141→118，全指标零回归（`190 passed`）。
 - 已完成（D55）：**收口①（README 终版 + PROVENANCE 定稿 + Docker 本地化）** —— 专业版 README（Badges + Mermaid 架构图 + 文档索引）、回填 `MANIFEST.sha256`、`Dockerfile`/`docker-compose.yml` 容器内实测 `190 passed`。
-- 已完成（D56）：**收口②（干净 venv 陌生人验收）** —— 异版本 CPython 3.12.16 全新 venv 严格照 README 五步 47s 全链零报错通过（`190 passed`），v1.0 工程交付全部完成。
+- 已完成（D56）：**收口②（干净 venv 陌生人验收）** —— 异版本 CPython 3.12.16 全新 venv 严格照 README 五步 47s 全链零报错通过（`190 passed`）。
+- 已完成（收口增补）：**§4 置信度校准 + DeepSeek 对照评测** —— 消除 R6（三档分箱 `37.50% → 9.33% → 0.00%`，`risk@80%=8.49%`、`cov@5%=28.43%`），补齐 120 条真实 DeepSeek vs 规则对照表（`194 passed`）。
 - 已定口径：无 items 775 笔；作废 467 笔由 P3 拦进残差；容差 1 分、窗口 3 天、账期精确 T+1；
   行表是源、汇总表是视图：`payment_lines`（103886）→ `payments`、`order_items`（112650）→ `orders.receivable_cents`。
 
