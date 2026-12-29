@@ -28,9 +28,10 @@
   D51 置信度分箱单调性验证（触发 R6 降级：弃权率 22.50% / 误报率 1.36%）+ 全局每万笔口径（误报 1.11/万、漏报 7.44/万含 L1 盲区）、
   D52 `docs/eval_report.md` 全九节正式成稿（嵌入 L3 四条动作断言表 + §7.8 八条「已核」+ 同 seed 3084 条复跑零波动）、
   D53 数据驱动优化轮（v1→v2 全指标提升零回归：L2 Precision 98.73% / Recall 90.43% / 双因 F1 0.7222 / 三因 F1 0.6967 / Holdout 弃权 93.28% / 失败数 141→118）、
-  **D55 README 专业版终稿 + `data/PROVENANCE.md` 定稿 + Docker 本地化（`recon-agent:v1` 容器内 `190 passed`）已完成**。
-- 当前日期对应计划：**W10 = 工程收口与陌生人验收**。
-- 下一步任务：D56 陌生人验收（新建干净 venv 严格照 `README.md` 五步从零跑通 `build → prematch → inject → 单笔诊断 → eval 小样` 与 `pytest`）。
+  D55 README 专业版终稿 + `data/PROVENANCE.md` 定稿 + Docker 本地化（`recon-agent:v1` 容器内 `190 passed`）、
+  **D56 干净 venv「陌生人验收」（CPython 3.12.16 按 README 五步 47s 全通、`190 passed`）已完成**。
+- 当前状态：**v1.0 全部工程、评测与文档收口任务已完成**（数据轨 / 工具层 / 诊断循环 / 动作层 / Checkpoint / Langfuse / 三层评测 / 优化轮 / README / Docker / 陌生人验收全绿）。
+- 后续（非代码项）：录制终版项目 demo、简历终版定稿与投递跟进（D57+）。
 
 ## 2. 环境
 

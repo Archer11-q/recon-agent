@@ -421,3 +421,13 @@
   - **Docker 本地化**（单机边界内，无公网端口）：`.dockerignore` 屏蔽 `.env` 与大体积产物（构建上下文 `509 KB`），`Dockerfile` 基于 `python:3.14-slim`（`ENV PY=python` 兼容 `scripts/run_all.sh`），`docker-compose.yml` 挂载 `./data` 与 `./docs` 卷持久化且 `env_file` 设 `required: false`。
 - 实测验收：`docker compose build` 成功（`recon-agent:v1`）；`docker compose run --rm recon-agent pytest -q` → **190 passed in 8.20s**；容器内 `eval.run --sample 100` 卷挂载读写正常。
 - 判据对照：README 含完整 venv 复现路径、PROVENANCE 分级与 CC BY-NC-SA 4.0 声明，且 Docker 本地一条命令实测通过。
+
+## D56 · 收口②（干净 venv「陌生人验收」全链通过）
+
+- 验收方式：在临时目录新建干净虚拟环境（CPython `3.12.16`，与开发机 `3.14.4` 异版本，仅按 `requirements.txt` 装 38 个包），零人工干预、严格照 `README.md` 五步从零执行全链（总耗时 **47s**，验收后清理临时环境）：
+  1. `pipeline.build` + `pipeline.check`：9/9 PASS（`15843553.24` / `16008872.12` 精确一致）
+  2. `pipeline.prematch`：基线 `97166 / 2275 / 97.71%`
+  3. `injector.generate --seed 42` + `injector.verify` + 注入预匹配：809 笔注入，`MANIFEST.sha256` 逐字节一致（`7f9cd75f…`），注入后 `96357 / 3084 / 96.90%`
+  4. `agent.run --order-id dc839b5e… --trace` + `--replay --tag gap` + `actions.assertions`：3 轮收敛 `cross_day`、轨迹重放完整、动作断言 4/4 PASS
+  5. `eval.run --sample 100` + `pytest -q`：L2 Precision `100.00%`（28/28）、Recall `93.33%`（28/30）、§7.8 自查 `8/8 PASS`、全量单测 **190 passed in 5.22s**
+- 判据对照：「陌生人验收」一次性零报错通过，验证跨 Python 版本（3.12 / 3.14）与跨环境（venv / Docker）均可按 README 一键复现；项目全部工程与评测代码任务至此正式收官。
